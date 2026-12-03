@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitor Switch</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b1220;
+    --card: #111a2e;
+    --line: #243149;
+    --text: #e6edf7;
+    --muted: #93a4bd;
+    --linux: #4f8cff;
+    --mac: #34d399;
+    --warn: #fbbf24;
+    --err: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  html, body { min-height: 100%; }
+  body {
+    margin: 0;
+    padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
+    background: radial-gradient(1100px 600px at 50% -10%, #17264a 0%, var(--bg) 55%);
+    color: var(--text);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    display: flex;
+    justify-content: center;
+  }
+  .card {
+    width: 100%;
+    max-width: 540px;
+    background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.012));
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 22px;
+    box-shadow: 0 24px 70px rgba(0,0,0,.45);
+    align-self: flex-start;
+  }
+  h1 { font-size: 21px; line-height: 1.25; margin: 0; letter-spacing: .2px; }
+  .sub { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
+  .status {
+    margin-top: 20px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: rgba(6, 12, 24, .45);
+  }
+  .status-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .label { color: var(--muted); font-size: 12.5px; letter-spacing: .4px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    min-width: 92px; justify-content: center;
+    padding: 6px 13px; border-radius: 999px;
+    font-weight: 700; font-size: 15px;
+    border: 1px solid transparent;
+  }
+  .badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .badge.linux { color: #cfe0ff; background: rgba(79,140,255,.14); border-color: rgba(79,140,255,.35); }
+  .badge.mac { color: #c8ffe9; background: rgba(52,211,153,.13); border-color: rgba(52,211,153,.35); }
+  .badge.unknown { color: var(--muted); background: rgba(147,164,189,.1); border-color: rgba(147,164,189,.25); }
+  .meta { margin-top: 10px; color: var(--muted); font-size: 13px; }
+  .stale { margin-top: 6px; color: var(--warn); font-size: 12.5px; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 18px; }
+  .btn {
+    appearance: none; border: 1px solid transparent; border-radius: 13px;
+    padding: 15px 12px; font-size: 16px; font-weight: 700;
+    color: #081120; cursor: pointer;
+    transition: transform .08s ease, filter .15s ease, opacity .15s ease;
+    touch-action: manipulation;
+  }
+  .btn:hover { filter: brightness(1.06); }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn.linux { background: linear-gradient(180deg, #77a7ff, var(--linux)); }
+  .btn.mac { background: linear-gradient(180deg, #66e6b8, var(--mac)); }
+  .btn.ghost {
+    width: 100%; padding: 11px 12px; font-size: 13.5px; font-weight: 600;
+    color: var(--text); background: rgba(255,255,255,.035);
+    border-color: var(--line);
+  }
+  .row { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
+  .updated { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .msg {
+    min-height: 22px; margin: 14px 0 0; color: var(--muted);
+    font-size: 13px; word-break: break-word;
+  }
+  .msg.ok { color: #86efac; }
+  .msg.err { color: var(--err); }
+  .msg.busy { color: #bfd3ff; }
+  .msg.busy::before {
+    content: ""; display: inline-block; width: 12px; height: 12px;
+    margin-right: 8px; vertical-align: -1px;
+    border: 2px solid rgba(191,211,255,.3); border-top-color: #bfd3ff;
+    border-radius: 50%; animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  body.busy .status { opacity: .72; }
+  details.help { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  details.help ul { margin: 10px 0 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; }
+  details.help li { margin: 5px 0; }
+  @media (max-width: 380px) {
+    .actions { grid-template-columns: 1fr; }
+    .card { padding: 18px; }
+  }
+</style>
+</head>
+<body>
+<main class="card">
+  <header>
+    <h1>Monitor Switch</h1>
+    <p class="sub">Shared display · DDC/CI · Linux / macOS</p>
+  </header>
+
+  <section class="status" aria-live="polite">
+    <div class="status-top">
+      <span class="label">Current source</span>
+      <span id="badge" class="badge unknown">Reading…</span>
+    </div>
+    <div id="meta" class="meta">Reading input source…</div>
+    <div id="stale" class="stale" hidden>Showing the last known state</div>
+  </section>
+
+  <section class="actions">
+    <button id="btn-linux" class="btn linux" type="button">Switch to Linux</button>
+    <button id="btn-mac" class="btn mac" type="button">Switch to macOS</button>
+  </section>
+
+  <div class="row">
+    <button id="btn-refresh" class="btn ghost" type="button">Refresh status</button>
+    <span id="updated" class="updated"></span>
+  </div>
+
+  <p id="msg" class="msg" aria-live="polite"></p>
+
+  <details class="help">
+    <summary>How it works</summary>
+    <ul>
+      <li>The Linux host is the DDC/CI controller. It can switch the monitor input even while the monitor is showing macOS.</li>
+      <li>Switching to Linux wakes it with Wake-on-LAN if needed, forces its display output on, and keeps it awake while selected.</li>
+      <li>Switching to macOS changes the input first, then restores the saved macOS display layout.</li>
+      <li>Optional Synergy integration lets the macOS keyboard and trackpad control the Linux host.</li>
+      <li>Buttons are locked while a switch is running; status refreshes automatically afterwards.</li>
+    </ul>
+  </details>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var busy = false;
+  var names = { linux: "Linux", mac: "macOS", hdmi1: "HDMI-1", unknown: "Unknown" };
+  var badge = document.getElementById("badge");
+  var meta = document.getElementById("meta");
+  var stale = document.getElementById("stale");
+  var msg = document.getElementById("msg");
+  var updated = document.getElementById("updated");
+  var btnLinux = document.getElementById("btn-linux");
+  var btnMac = document.getElementById("btn-mac");
+  var btnRefresh = document.getElementById("btn-refresh");
+
+  function setBusy(v) {
+    busy = v;
+    btnLinux.disabled = v;
+    btnMac.disabled = v;
+    btnRefresh.disabled = v;
+    document.body.classList.toggle("busy", v);
+  }
+
+  function showMsg(text, kind) {
+    msg.textContent = text || "";
+    msg.className = "msg" + (kind ? " " + kind : "");
+  }
+
+  function render(d) {
+    var src = names[d.source] ? d.source : "unknown";
+    badge.textContent = names[src];
+    badge.className = "badge " + src;
+    var synLabel = { on: "on", off: "off", unknown: "—" }[d.synergy] || "—";
+    meta.textContent =
+      "Input " + (d.input || "—") +
+      " · Linux " + (d.linux_awake ? "awake" : "asleep") +
+      " · Synergy " + synLabel;
+    stale.textContent = d.message || "Showing the last known state";
+    stale.hidden = !d.stale;
+    updated.textContent = "Updated " + new Date().toLocaleTimeString();
+  }
+
+  function api(action) {
+    return fetch("cgi-bin/monitor?action=" + encodeURIComponent(action), {
+      cache: "no-store",
+      headers: { "Accept": "application/json" }
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var data;
+        try {
+          data = JSON.parse(text);
+        } catch (e) {
+          throw new Error("Unexpected response (HTTP " + res.status + ")");
+        }
+        return data;
+      });
+    });
+  }
+
+  function refresh(silent) {
+    if (busy) return Promise.resolve();
+    return api("status").then(function (d) {
+      render(d);
+      if (!silent) showMsg(d.message || "", d.ok ? "ok" : "err");
+    }).catch(function (e) {
+      if (!silent) showMsg("Refresh failed: " + e.message, "err");
+    });
+  }
+
+  function switchTo(target) {
+    if (busy) return;
+    setBusy(true);
+    showMsg(
+      target === "linux"
+        ? "Waking Linux and switching input (about 10–30 seconds)…"
+        : "Switching input and waking the macOS display…",
+      "busy"
+    );
+
+    api(target).then(function (d) {
+      render(d);
+      showMsg(d.message || (d.ok ? "Done" : "Switch failed"), d.ok ? "ok" : "err");
+      if (d.ok) {
+        setTimeout(function () { refresh(true); }, 3000);
+      }
+    }).catch(function (e) {
+      showMsg("Request failed: " + e.message, "err");
+    }).then(function () {
+      setBusy(false);
+    });
+  }
+
+  btnLinux.addEventListener("click", function () { switchTo("linux"); });
+  btnMac.addEventListener("click", function () { switchTo("mac"); });
+  btnRefresh.addEventListener("click", function () { refresh(false); });
+
+  setInterval(function () {
+    if (document.visibilityState === "visible") refresh(true);
+  }, 30000);
+
+  refresh(false);
+})();
+</script>
+</body>
+</html>

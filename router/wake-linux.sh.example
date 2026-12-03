@@ -1,0 +1,22 @@
+#!/bin/sh
+# Example Wake-on-LAN helper for the OpenWrt router.
+#
+# 1. Copy to /usr/local/bin/wake-linux
+# 2. Replace the MAC address below with the Linux host's NIC MAC
+# 3. chmod 755 /usr/local/bin/wake-linux
+# 4. Install etherwake (or wol/wakeonlan) on the router:
+#      opkg update && opkg install etherwake
+#
+# The CGI only needs this command to send the magic packet; it polls ping and
+# SSH afterwards, so the helper does not need to wait for the host to boot.
+
+MAC="AA:BB:CC:DD:EE:FF"
+
+for cmd in etherwake wol wakeonlan; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+        exec "$cmd" "$MAC"
+    fi
+done
+
+echo "Install etherwake, wol, or wakeonlan on the router." >&2
+exit 1
