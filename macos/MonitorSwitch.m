@@ -26,7 +26,7 @@ static NSString *MonitorBaseURL(void) {
     [self setupStatusItem];
     [self buildMenu];
     [self updateUI];
-    [self refresh];
+    [self reconcileLayout];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:10.0 target:self selector:@selector(timerFired:) userInfo:nil repeats:YES];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(screenParametersChanged:)
@@ -53,6 +53,7 @@ static NSString *MonitorBaseURL(void) {
     }
     [self setupStatusItem];
     [self updateUI];
+    [self reconcileLayout];
 }
 
 - (void)buildMenu {
@@ -63,6 +64,16 @@ static NSString *MonitorBaseURL(void) {
     NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open Switch Page" action:@selector(menuOpen) keyEquivalent:@"o"];
     open.target = self;
     [self.menu addItem:open];
+    [self.menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *linux = [[NSMenuItem alloc] initWithTitle:@"Switch to Linux" action:@selector(menuLinux) keyEquivalent:@"1"];
+    linux.target = self;
+    [self.menu addItem:linux];
+    NSMenuItem *mac = [[NSMenuItem alloc] initWithTitle:@"Switch to macOS" action:@selector(menuMac) keyEquivalent:@"2"];
+    mac.target = self;
+    [self.menu addItem:mac];
+    NSMenuItem *repair = [[NSMenuItem alloc] initWithTitle:@"Repair Display Layout" action:@selector(menuRepair) keyEquivalent:@"l"];
+    repair.target = self;
+    [self.menu addItem:repair];
     [self.menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit" action:@selector(menuQuit) keyEquivalent:@"q"];
     quit.target = self;
@@ -82,22 +93,44 @@ static NSString *MonitorBaseURL(void) {
 }
 
 - (void)toggle {
-    if (self.busy) return;
     NSString *target = [self.source isEqualToString:@"linux"] ? @"mac" : @"linux";
+    [self switchTo:target];
+}
+
+- (void)switchTo:(NSString *)target {
+    if (self.busy) return;
     self.busy = YES;
     [self updateUI];
     [self log:[NSString stringWithFormat:@"action %@", target]];
     [self requestAction:target completion:^(NSDictionary *dict) {
         self.busy = NO;
-        NSString *newSource = dict[@"source"];
-        if (![newSource isKindOfClass:[NSString class]] || newSource.length == 0) newSource = @"unknown";
-        self.source = newSource;
-        [self updateUI];
-        NSString *msg = dict[@"message"];
-        if ([msg isKindOfClass:[NSString class]] && msg.length > 0) {
-            self.statusItem.button.toolTip = [self tooltipWithExtra:msg];
-        }
-        [self log:[NSString stringWithFormat:@"action %@ -> %@ %@", target, newSource, msg ?: @""]];
+        [self applyDict:dict];
+        [self log:[NSString stringWithFormat:@"action %@ -> %@ %@", target, self.source, dict[@"message"] ?: @""]];
+    }];
+}
+
+- (void)applyDict:(NSDictionary *)dict {
+    NSString *newSource = dict[@"source"];
+    if (![newSource isKindOfClass:[NSString class]] || newSource.length == 0) newSource = @"unknown";
+    self.source = newSource;
+    [self updateUI];
+    NSString *msg = dict[@"message"];
+    if ([msg isKindOfClass:[NSString class]] && msg.length > 0) {
+        self.statusItem.button.toolTip = [self tooltipWithExtra:msg];
+    }
+}
+
+- (void)reconcileLayout {
+    // Called at launch and whenever the monitor auto-scans (for example
+    // after the Linux host suspends). Repairs a Mac layout left mirrored.
+    if (self.busy) return;
+    self.busy = YES;
+    [self updateUI];
+    [self log:@"action reconcile"];
+    [self requestAction:@"reconcile" completion:^(NSDictionary *dict) {
+        self.busy = NO;
+        [self applyDict:dict];
+        [self refresh];
     }];
 }
 
@@ -190,6 +223,9 @@ static NSString *MonitorBaseURL(void) {
 
 - (void)timerFired:(NSTimer *)timer { [self refresh]; }
 - (void)menuRefresh { [self refresh]; }
+- (void)menuLinux { [self switchTo:@"linux"]; }
+- (void)menuMac { [self switchTo:@"mac"]; }
+- (void)menuRepair { [self reconcileLayout]; }
 - (void)menuOpen { [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/monitor.html", MonitorBaseURL()]]]; }
 - (void)menuQuit { [NSApp terminate:nil]; }
 

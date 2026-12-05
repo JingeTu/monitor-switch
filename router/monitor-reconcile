@@ -1,0 +1,10 @@
+#!/bin/sh
+# Reconcile monitor input and macOS display layout.
+# Install on the router and run from cron so a Linux host sleep/poweroff that
+# makes the monitor auto-scan back to the Mac is repaired even when no browser
+# or menu bar app is open.
+
+CGI=${MONITOR_CGI:-/www/cgi-bin/monitor}
+[ -x "$CGI" ] || exit 0
+
+QUERY_STRING=action=reconcile REQUEST_METHOD=GET "$CGI" >/dev/null 2>&1

@@ -137,6 +137,13 @@ get_mac_input() {
 }
 
 mac_display_awake() {
+	# A mirrored external display reports ext_active=0 (the built-in is the
+	# active display), but the Mac is visibly awake. Treat that as awake so
+	# status/reconcile can still read the monitor input through m1ddc.
+	st=$(mac_state_line)
+	if [ "$(mac_field "$st" mirrored)" = "1" ]; then
+		return 0
+	fi
 	# A live caffeinate PID means the Mac panel is being kept awake.
 	# Otherwise inspect system_profiler, ignoring the built-in "Color LCD"
 	# block so a sleeping external display is reported as asleep.
@@ -179,6 +186,125 @@ mac_wake_display() {
 mac_layout() {
 	# $1 is mirror|restore (whitelisted by callers, never user input).
 	mac_ssh "$MAC_LAYOUT_CMD $1" >/dev/null 2>&1
+}
+
+mac_state_line() { mac_ssh_status "$MAC_LAYOUT_CMD state"; }
+mac_field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
+
+mac_caffeinate_ensure() {
+	if mac_ssh 'pid=$(cat /tmp/monitor-switch-caffeinate.pid 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate'; then
+		return 0
+	fi
+	mac_caffeinate_start
+}
+
+ensure_mac_extended() {
+	# Restore and verify the extended layout. The helper can fail halfway;
+	# checking its state afterwards is more reliable than trusting one call.
+	mac_caffeinate_ensure
+	mac_wake_display
+	i=0
+	while [ $i -lt 3 ]; do
+		mac_layout restore
+		st=$(mac_state_line)
+		ext=$(mac_field "$st" external)
+		mir=$(mac_field "$st" mirrored)
+		act=$(mac_field "$st" ext_active)
+		if [ -n "$ext" ] && [ "$ext" != "0" ] && [ "$mir" = "0" ] && [ "$act" = "1" ]; then
+			return 0
+		fi
+		sleep 2
+		mac_wake_display
+		i=$((i + 1))
+	done
+	return 1
+}
+
+ensure_mac_mirror() {
+	st=$(mac_state_line)
+	ext=$(mac_field "$st" external)
+	mir=$(mac_field "$st" mirrored)
+	act=$(mac_field "$st" ext_active)
+	if [ "$mir" = "1" ] || [ -z "$ext" ] || [ "$ext" = "0" ] || [ "$act" != "1" ]; then
+		return 0
+	fi
+	mac_caffeinate_ensure
+	mac_wake_display
+	sleep 1
+	mac_layout mirror
+	st=$(mac_state_line)
+	[ "$(mac_field "$st" mirrored)" = "1" ]
+}
+
+actual_input() {
+	if linux_ping && linux_ssh_ok; then
+		cur=$(get_linux_input)
+		case "$cur" in
+		0x0f | 0x11 | 0x12) echo "$cur"; return 0 ;;
+		esac
+	fi
+	# Do not gate this on mac_display_awake: a mirrored external display is
+	# reported inactive even though its DDC link still answers.
+	av=$(get_mac_input)
+	if [ -n "$av" ]; then
+		mac_to_hex "$av"
+	fi
+}
+
+reconcile_state() {
+	linux_awake=0
+	if linux_ping && linux_ssh_ok; then linux_awake=1; fi
+	st=$(mac_state_line)
+	mir=$(mac_field "$st" mirrored)
+	ext=$(mac_field "$st" external)
+	act=$(mac_field "$st" ext_active)
+	cur=$(actual_input)
+	inferred=0
+	if [ -z "$cur" ] && [ "$linux_awake" = "0" ] && [ "$mir" = "1" ]; then
+		# Linux is down and the Mac is mirrored: m1ddc cannot read through
+		# a mirror, but the monitor has auto-scanned to the Mac.
+		cur=0x12
+		inferred=1
+	fi
+	case "$cur" in
+	0x0f)
+		if [ "$linux_awake" = "1" ] && [ "$mir" != "1" ] && [ -n "$ext" ] && [ "$ext" != "0" ] && [ "$act" = "1" ]; then
+			if ! ensure_mac_mirror; then
+				echo "linux 0x0f" >"$STATE"
+				json false linux 0x0f "$linux_awake" 0 "Input is Linux but the Mac could not be mirrored"
+				return 0
+			fi
+		fi
+		mac_caffeinate_stop
+		if [ "$linux_awake" = "1" ] && [ -n "$LINUX_NO_SLEEP_FILE" ]; then
+			linux_ssh "touch '$LINUX_NO_SLEEP_FILE'" >/dev/null 2>&1
+		fi
+		echo "linux 0x0f" >"$STATE"
+		json true linux 0x0f "$linux_awake" 0 "State reconciled: Linux"
+		;;
+	0x12)
+		if [ "$mir" = "1" ] || [ -z "$ext" ] || [ "$ext" = "0" ] || [ "$act" != "1" ]; then
+			if ! ensure_mac_extended; then
+				echo "mac 0x12" >"$STATE"
+				json false mac 0x12 "$linux_awake" 0 "Input is macOS but the display layout is still mirrored"
+				return 0
+			fi
+		fi
+		if [ "$linux_awake" = "1" ] && [ -n "$LINUX_NO_SLEEP_FILE" ]; then
+			linux_ssh "rm -f '$LINUX_NO_SLEEP_FILE'" >/dev/null 2>&1
+		fi
+		echo "mac 0x12" >"$STATE"
+		if [ "$inferred" = "1" ]; then
+			json true mac 0x12 "$linux_awake" 0 "State reconciled: macOS (Linux unreachable, recovered from mirror)"
+		else
+			json true mac 0x12 "$linux_awake" 0 "State reconciled: macOS"
+		fi
+		;;
+	*)
+		read_state
+		json true "$ST_SOURCE" "$ST_INPUT" "$linux_awake" 1 "Cannot read the current input; state unchanged"
+		;;
+	esac
 }
 
 monitor_toggle_restart() {
@@ -312,7 +438,7 @@ qs=${QUERY_STRING:-}
 action=${qs#action=}
 action=${action%%&*}
 case "$action" in
-linux | mac | status) ;;
+linux | mac | reconcile | status) ;;
 *) action=status ;;
 esac
 
@@ -347,6 +473,14 @@ if [ "$action" = status ]; then
 			fi
 		fi
 	fi
+	if [ -z "$cur" ] && [ "$linux_awake" = "0" ]; then
+		# A mirrored external display cannot answer m1ddc, but with Linux
+		# unreachable the monitor has auto-scanned to the Mac.
+		st=$(mac_state_line)
+		if [ "$(mac_field "$st" mirrored)" = "1" ]; then
+			cur=0x12
+		fi
+	fi
 	if [ -z "$cur" ]; then
 		read_state
 		cur=$ST_INPUT
@@ -373,6 +507,11 @@ if ! flock -n 9; then
 fi
 
 log "action=$action"
+
+if [ "$action" = reconcile ]; then
+	reconcile_state
+	exit 0
+fi
 
 if [ "$action" = linux ]; then
 	if ! wake_linux; then
@@ -490,6 +629,16 @@ if linux_ping && linux_ssh_ok; then
 	linux_display_on
 	set_verify_linux 0x12 && ok=1
 fi
+if [ $ok -eq 0 ] && ! linux_ping; then
+	st=$(mac_state_line)
+	if [ "$(mac_field "$st" mirrored)" = "1" ]; then
+		# Linux is down and the Mac is already mirrored: the monitor has
+		# auto-scanned to macOS. m1ddc cannot read through a mirror, so
+		# accept this as the macOS input and continue to restore.
+		ok=1
+		note="Linux unreachable; recovered macOS from mirror"
+	fi
+fi
 if [ $ok -eq 0 ]; then
 	# Linux asleep/unreachable, or its DDC failed: try m1ddc on the Mac.
 	# The Mac panel may have gone to sleep while it was the displayed
@@ -532,11 +681,8 @@ mac_caffeinate_start
 mac_wake_display
 sleep 1
 mac_layout_ok=0
-mac_layout restore && mac_layout_ok=1
-if [ "$mac_layout_ok" != "1" ]; then
-	# The external panel can take a moment to come back after sleeping.
-	sleep 2
-	mac_layout restore && mac_layout_ok=1
+if ensure_mac_extended; then
+	mac_layout_ok=1
 fi
 monitor_toggle_restart
 echo "mac 0x12" >"$STATE"

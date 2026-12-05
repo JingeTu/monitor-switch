@@ -53,6 +53,11 @@ Wake-on-LAN, DPMS, macOS display mirroring, and status reporting.
   keyboard and trackpad can control the Linux host.
 - **Menu bar toggle** that survives macOS screen-parameter changes and always
   recreates its status item on the active menu bar.
+- **State reconciler** that reads the actual monitor input and repairs a Mac
+  layout left in mirror mode, including after the Linux host sleeps or powers
+  off and the monitor auto-scans back.
+- **Repair entry points** in the page, the menu bar, the CGI (`action=reconcile`),
+  and an optional 1–2 minute cron watchdog.
 - **Stale-state fallback** when neither machine can be queried, instead of
   showing a wrong source.
 
@@ -141,6 +146,32 @@ macOS, so the user is never left with an invisible desktop.
 4. Start a bounded `caffeinate`, wake the Mac panel, and restore the saved
    display layout (extended desktop, mode, and origins).
 5. Write the new state and return the result.
+
+### State reconciliation
+
+The state file is a **record**, not a command. Whenever the CGI can read the
+monitor input, it makes the layout match that input:
+
+- Linux input -> Mac mirrored, caffeinate stopped, Linux no-sleep marker set.
+- macOS input -> Mac extended, caffeinate present, Linux marker removed.
+
+A mirrored external display reports `ext_active=0`, and `m1ddc` cannot read the
+input through a mirror. If the Linux host is unreachable **and** the Mac is
+mirrored, the monitor has auto-scanned to macOS; the CGI treats that as macOS
+input and restores the extended layout. This is the fix for the common
+"switch to Linux, let Linux sleep, monitor returns mirrored" state.
+
+Reconciliation runs from:
+
+- page load and the **Repair display layout** button,
+- menu bar launch and `NSApplicationDidChangeScreenParametersNotification`,
+- the menu's **Repair Display Layout** item,
+- `GET /cgi-bin/monitor?action=reconcile`,
+- `router/monitor-reconcile`, optionally from cron every 1–2 minutes,
+- optional sleep/poweroff helper hooks on the router.
+
+See [docs/state-machine.md](docs/state-machine.md) for the full state model,
+operation-path matrix, and the live test sequence.
 
 ### Display layout helper
 
@@ -237,19 +268,23 @@ defaults write com.example.monitorswitch MonitorBaseURL 'http://router.local:808
 router/
   monitor.cgi                 CGI: status, switch, SSH/DDC orchestration
   monitor.html                Web UI
-  install.sh                  Deploy CGI + page to the router
+  monitor-reconcile           Cron/CLI wrapper for action=reconcile
+  install.sh                  Deploy CGI + page + reconcile wrapper
   wake-linux.sh.example       Wake-on-LAN helper template
 
 macos/
   MonitorSwitch.m             Menu bar app
   Info.plist                  App bundle metadata
   com.example.monitorswitch.plist  LaunchAgent template (`__HOME__` placeholder)
-  displaylayout.c             CoreGraphics mirror/restore helper
+  displaylayout.c             CoreGraphics mirror/restore/state helper
   build.sh                    Build the app and helper
   install.sh                  Install app + LaunchAgent + helper
 
 deploy/
   nginx-monitor.conf.example  Optional reverse proxy example
+
+docs/
+  state-machine.md            State model and operation-path matrix
 
 README.md
 LICENSE
@@ -322,7 +357,20 @@ MT=root@router SSH_OPTS='-i ~/.ssh/router-key' ./router/install.sh
 ```
 
 The installer writes `monitor.cgi` and `monitor.html` under `/www` (override
-with `WEBROOT`).
+with `WEBROOT`) and installs `/usr/local/bin/monitor-reconcile`.
+
+Enable the optional watchdog so a Linux sleep/poweroff is repaired even when
+no browser or menu bar app is open:
+
+```sh
+ssh root@router "grep -q monitor-reconcile /etc/crontabs/root || \
+  echo '*/2 * * * * /usr/local/bin/monitor-reconcile >/dev/null 2>&1' >> /etc/crontabs/root"
+ssh root@router '/etc/init.d/cron restart'
+```
+
+For immediate repair after a suspend or poweroff, add a background call to
+`/usr/local/bin/monitor-reconcile` after the suspend/poweroff succeeds (or just
+rely on the 2-minute cron entry).
 
 Install the WoL helper:
 
@@ -388,9 +436,10 @@ authentication. See `deploy/nginx-monitor.conf.example` for a starting point.
 All endpoints are under `/cgi-bin/monitor`:
 
 ```text
-GET ?action=status    Read current source and status
-GET ?action=linux     Switch to the Linux host
-GET ?action=mac       Switch to the macOS host
+GET ?action=status     Read current source and status
+GET ?action=linux      Switch to the Linux host
+GET ?action=mac        Switch to the macOS host
+GET ?action=reconcile  Read actual input and repair the layout/state
 ```
 
 Examples:
@@ -399,6 +448,7 @@ Examples:
 curl -s 'http://router.local:8080/cgi-bin/monitor?action=status'
 curl -s 'http://router.local:8080/cgi-bin/monitor?action=linux'
 curl -s 'http://router.local:8080/cgi-bin/monitor?action=mac'
+curl -s 'http://router.local:8080/cgi-bin/monitor?action=reconcile'
 ```
 
 A successful switch returns `ok: true` and the new `source`. A failed switch
@@ -469,6 +519,11 @@ KVM：Linux 主机通过现有的 DisplayPort 线用 DDC/CI 读写显示器的 V
 所有站点相关的值（SSH 地址、密钥路径、DDC 输入值、显示输出名、WoL 命令等）
 都集中在 `router/monitor.cgi` 顶部的配置块里。默认没有登录认证，请只在可信
 局域网内使用，或放在带 TLS 和认证的反向代理后面。
+
+状态对账是这套工具的核心：页面、菜单栏、`?action=reconcile` 和可选的
+`monitor-reconcile` 定时任务都会读取实际输入源并修正布局。Linux 主机睡眠/关机后
+显示器自动扫描回 macOS 时，即使 macOS 处于镜像状态，也会被自动恢复成扩展桌面。
+状态模型和完整操作路径见 `docs/state-machine.md`。
 
 ## License
 

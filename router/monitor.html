@@ -80,7 +80,7 @@
     color: var(--text); background: rgba(255,255,255,.035);
     border-color: var(--line);
   }
-  .row { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
+  .row { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
   .updated { color: var(--muted); font-size: 12px; white-space: nowrap; }
   .msg {
     min-height: 22px; margin: 14px 0 0; color: var(--muted);
@@ -130,6 +130,7 @@
 
   <div class="row">
     <button id="btn-refresh" class="btn ghost" type="button">Refresh status</button>
+    <button id="btn-repair" class="btn ghost" type="button">Repair display layout</button>
     <span id="updated" class="updated"></span>
   </div>
 
@@ -141,6 +142,7 @@
       <li>The Linux host is the DDC/CI controller. It can switch the monitor input even while the monitor is showing macOS.</li>
       <li>Switching to Linux wakes it with Wake-on-LAN if needed, forces its display output on, and keeps it awake while selected.</li>
       <li>Switching to macOS changes the input first, then restores the saved macOS display layout.</li>
+      <li>If the Linux host sleeps or powers off and the monitor auto-scans back to macOS, the page and the optional cron reconcile job repair the mirrored layout automatically.</li>
       <li>Optional Synergy integration lets the macOS keyboard and trackpad control the Linux host.</li>
       <li>Buttons are locked while a switch is running; status refreshes automatically afterwards.</li>
     </ul>
@@ -161,12 +163,14 @@
   var btnLinux = document.getElementById("btn-linux");
   var btnMac = document.getElementById("btn-mac");
   var btnRefresh = document.getElementById("btn-refresh");
+  var btnRepair = document.getElementById("btn-repair");
 
   function setBusy(v) {
     busy = v;
     btnLinux.disabled = v;
     btnMac.disabled = v;
     btnRefresh.disabled = v;
+    btnRepair.disabled = v;
     document.body.classList.toggle("busy", v);
   }
 
@@ -242,12 +246,37 @@
   btnLinux.addEventListener("click", function () { switchTo("linux"); });
   btnMac.addEventListener("click", function () { switchTo("mac"); });
   btnRefresh.addEventListener("click", function () { refresh(false); });
+  btnRepair.addEventListener("click", function () { repairLayout(); });
+
+  function repairLayout() {
+    if (busy) return;
+    setBusy(true);
+    showMsg("Reconciling display state…", "busy");
+    api("reconcile").then(function (d) {
+      render(d);
+      showMsg(d.message || (d.ok ? "Layout repaired" : "Repair failed"), d.ok ? "ok" : "err");
+      if (d.ok) {
+        setTimeout(function () { refresh(true); }, 1500);
+      }
+    }).catch(function (e) {
+      showMsg("Repair failed: " + e.message, "err");
+    }).then(function () {
+      setBusy(false);
+    });
+  }
 
   setInterval(function () {
     if (document.visibilityState === "visible") refresh(true);
   }, 30000);
 
   refresh(false);
+  api("reconcile").then(function (d) {
+    render(d);
+  }).catch(function () {
+    // Older CGI builds do not have reconcile; the initial status still works.
+  }).then(function () {
+    refresh(true);
+  });
 })();
 </script>
 </body>
