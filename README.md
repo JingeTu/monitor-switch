@@ -237,8 +237,8 @@ defaults write com.example.monitorswitch MonitorBaseURL 'http://router.local:808
 - Xcode Command Line Tools (`clang`).
 - `m1ddc` (`brew install m1ddc`).
 - The `displaylayout` helper built from this repository.
-- Optional: Synergy server and its LaunchAgent for the keyboard/trackpad
-  sharing feature.
+- Optional: a Deskflow 1.27 server and its LaunchAgent for the
+  keyboard/trackpad sharing feature (see `air/README.md`).
 
 ### Monitor
 
@@ -280,6 +280,13 @@ macos/
   build.sh                    Build the app and helper
   install.sh                  Install app + LaunchAgent + helper
 
+air/
+  README.md                   Mac-side Deskflow 1.27 server setup
+  Deskflow.conf.example       Core settings
+  deskflow-server.conf.example Link/layout text config
+  com.example.monitorswitch.synergy-server.plist.example
+                              LaunchAgent template (`__HOME__` placeholder)
+
 deploy/
   nginx-monitor.conf.example  Optional reverse proxy example
 
@@ -318,17 +325,22 @@ query-string data to a shell.
 
 ### Optional Synergy
 
-Synergy is disabled by default (`ENABLE_SYNERGY=0`). To enable it:
+Sharing is disabled by default (`ENABLE_SYNERGY=0`). To enable it:
 
-1. Install and configure a Synergy server on the Mac. A LaunchAgent with label
-   `com.example.monitorswitch.synergy-server` should start it on port 24800.
-2. Install `synergyc` on the Linux host.
+1. Install a server on the Mac. The tested setup is **Deskflow 1.27**; see
+   [`air/README.md`](air/README.md) for the LaunchAgent, settings, layout
+   examples, and the macOS Accessibility (TCC) caveat.
+2. Install `synergyc` on the Linux host (Synergy 1.8.8 works; Deskflow 1.27
+   fixes the key-repeat incompatibility with that client).
 3. Set `ENABLE_SYNERGY=1` and `SYNERGY_CLIENT_NAME` in the CGI.
 4. Set `MAC_LAN_HOST` to the Mac's address that the Linux client can reach.
 
-The CGI starts the server and the client when switching to Linux, and stops
-both when switching to macOS. If Synergy is not installed, leave it disabled;
-the switch itself does not depend on it.
+The LaunchAgent label and plist path must match the CGI
+(`com.example.monitorswitch.synergy-server` in this repository). The CGI only
+manages the job with `launchctl bootout/bootstrap/kickstart`; it never writes
+the server configuration. The CGI starts the server and the client when
+switching to Linux, and stops both when switching to macOS. If the server is
+not installed, leave it disabled; the switch itself does not depend on it.
 
 ## Installation
 

@@ -1,0 +1,6 @@
+section: links
+	__MAC_NAME__:
+		right = __LINUX_NAME__
+	__LINUX_NAME__:
+		left = __MAC_NAME__
+end

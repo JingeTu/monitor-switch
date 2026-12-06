@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.monitorswitch.synergy-server</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>WorkingDirectory</key><string>__HOME__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/Deskflow.app/Contents/MacOS/deskflow-core</string>
+    <string>server</string>
+    <string>-s</string>
+    <string>__HOME__/Library/Deskflow/Deskflow.conf</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key><false/>
+  </dict>
+  <key>StandardOutPath</key><string>/tmp/synergy-server.out</string>
+  <key>StandardErrorPath</key><string>/tmp/synergy-server.err</string>
+</dict>
+</plist>
