@@ -51,6 +51,9 @@ Wake-on-LAN, DPMS, macOS display mirroring, and status reporting.
   display on all night.
 - **Optional Synergy integration**: while the monitor shows Linux, the Mac's
   keyboard and trackpad can control the Linux host.
+- **Optional three-finger gesture routing** (`air/h-workspace-swipe`): when the
+  Linux host is active, vertical swipes switch its GNOME workspaces; on macOS
+  they stay Mission Control / App Exposé.
 - **Menu bar toggle** that survives macOS screen-parameter changes and always
   recreates its status item on the active menu bar.
 - **State reconciler** that reads the actual monitor input and repairs a Mac
@@ -286,6 +289,11 @@ air/
   deskflow-server.conf.example Link/layout text config
   com.example.monitorswitch.synergy-server.plist.example
                               LaunchAgent template (`__HOME__` placeholder)
+  h-workspace-swipe/
+    main.m                    Three-finger swipe -> Linux workspace / Mission Control
+    build.sh                  Build the tool
+    com.tujinge.hworkspaceswipe.plist  LaunchAgent template
+    README.md                 Install, Accessibility permission, rollback
 
 deploy/
   nginx-monitor.conf.example  Optional reverse proxy example

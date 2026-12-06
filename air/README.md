@@ -104,6 +104,22 @@ of 1.27.0). The plist example sets `KeepAlive` with `SuccessfulExit=false`, so
 launchd restarts the core after an abort; the Linux client reconnects within
 seconds.
 
+## Optional: three-finger workspace swipe
+
+`h-workspace-swipe/` is a small Objective-C tool that detects three-finger
+vertical swipes on the Mac trackpad and routes them by the active screen:
+
+- **Linux active**: workspace up/down (`Ctrl+Alt+Up/Down`) via the Deskflow
+  server.
+- **Mac active**: Mission Control / App Exposé (`Ctrl+Up` / `Ctrl+Down`),
+  matching the native gesture.
+
+The active screen is read from the Deskflow server log; if it cannot be
+determined, the tool never sends workspace keys to the Linux host. The native
+three-finger vertical gesture is disabled so the two behaviors cannot fire at
+once. See [`h-workspace-swipe/README.md`](h-workspace-swipe/README.md) for the
+build, install, Accessibility permission, and rollback steps.
+
 ## Verify
 
 ```sh
