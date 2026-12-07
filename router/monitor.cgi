@@ -1,95 +1,59 @@
 #!/bin/sh
-# monitor-switch CGI for OpenWrt (BusyBox ash).
-#
-# Actions: status | linux | mac
-#
-# The Linux host is the DDC/CI controller. Its DisplayPort link can read and
-# write VCP 0x60 even while the monitor is showing the macOS host, which is
-# what makes reliable input switching possible without a hardware KVM.
-
+# U27V4 input switch for GL-MT6000 (OpenWrt / BusyBox ash)
+# Actions: status | h | air
+# H is the DDC controller: its DP link can read/write VCP 0x60 even when the
+# monitor is showing air. H must be awake; the script wakes it with h-wake.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-# ---- site configuration ----------------------------------------------------
-# SSH targets. The router must be able to log in to both hosts with the keys
-# below, and the Linux host must be reachable by ping at LINUX_IP.
-LINUX_SSH="user@linux-host"
-LINUX_IP="linux-host"
-MAC_SSH="user@mac-host"
-MAC_LAN_HOST="mac-host"
-
-LINUX_KEY="/root/.ssh/monitor-switch-linux"
-MAC_KEY="/root/.ssh/monitor-switch-mac"
-
-# Wake-on-LAN helper on the router. See router/wake-linux.sh.example.
-LINUX_WAKE_CMD="/usr/local/bin/wake-linux"
-
-# Optional marker file used by a Linux idle watcher to keep the host awake
-# while its display is selected. Leave empty to disable.
-LINUX_NO_SLEEP_FILE="/home/youruser/.no-auto-sleep"
-
-# macOS display-layout helper built from macos/displaylayout.c.
-MAC_LAYOUT_CMD="/usr/local/bin/displaylayout"
-
-# m1ddc on the macOS host.
-M1DDC="/opt/homebrew/bin/m1ddc"
-
-# ddcutil display number on the Linux host.
-DDCUTIL_DISPLAY=1
-
-# X output that drives the shared monitor on the Linux host.
-LINUX_DISPLAY_OUTPUT="DP-2"
-
-STATE="/etc/monitor-switch.state"
-LOCK="/var/lock/monitor-switch.lock"
-
-# Optional Synergy integration. Set to 1 after installing the server
-# LaunchAgent and the Synergy client (see README).
-ENABLE_SYNERGY=0
-SYNERGY_CLIENT_NAME="linux"
-# ---------------------------------------------------------------------------
-
+KEY_H=/root/.ssh/h_ctrl_ed25519
+KEY_A=/root/.ssh/air_ctrl_ed25519
+HOST_H=tujinge@192.168.8.229
+HOST_A=tujinge@192.168.8.223
+H_IP=192.168.8.229
+STATE=/etc/monitor-state
+AIRDISPLAY=/Users/tujinge/bin/airdisplay
+LOCK=/var/lock/monitor-switch.lock
 TAG=monitor-switch
 SYNERGY_STATE=unknown
 
 log() { logger -t "$TAG" "$*" 2>/dev/null; }
 
 json() {
-	# ok source input linux_awake stale message; synergy comes from SYNERGY_STATE
+	# ok source input h_awake stale message; synergy comes from SYNERGY_STATE
 	printf 'Content-Type: application/json; charset=utf-8\r\n'
 	printf 'Cache-Control: no-store\r\n'
 	printf '\r\n'
-	printf '{"ok":%s,"source":"%s","input":"%s","linux_awake":%s,"stale":%s,"synergy":"%s","message":"%s"}\n' \
+	printf '{"ok":%s,"source":"%s","input":"%s","h_awake":%s,"stale":%s,"synergy":"%s","message":"%s"}\n' \
 		"$1" "$2" "$3" "$4" "$5" "$SYNERGY_STATE" "$6"
 }
 
-linux_ping() { ping -c 1 -W 1 "$LINUX_IP" >/dev/null 2>&1; }
-linux_ssh() { timeout 8 ssh -q -T -y -i "$LINUX_KEY" "$LINUX_SSH" "$@" 2>/dev/null; }
-mac_ssh() { timeout 10 ssh -q -T -y -i "$MAC_KEY" "$MAC_SSH" "$@" 2>/dev/null; }
-mac_ssh_status() { timeout 6 ssh -q -T -y -i "$MAC_KEY" "$MAC_SSH" "$@" 2>/dev/null; }
-linux_ssh_ok() { timeout 3 ssh -q -T -y -i "$LINUX_KEY" "$LINUX_SSH" true >/dev/null 2>&1; }
+h_ping() { ping -c 1 -W 1 "$H_IP" >/dev/null 2>&1; }
+h_ssh() { timeout 8 ssh -q -T -y -i "$KEY_H" "$HOST_H" "$@" 2>/dev/null; }
+a_ssh() { timeout 10 ssh -q -T -y -i "$KEY_A" "$HOST_A" "$@" 2>/dev/null; }
+a_ssh_status() { timeout 6 ssh -q -T -y -i "$KEY_A" "$HOST_A" "$@" 2>/dev/null; }
+h_ssh_ok() { timeout 3 ssh -q -T -y -i "$KEY_H" "$HOST_H" true >/dev/null 2>&1; }
 
-linux_display_on() {
-	# The Linux X server often sits in DPMS Off. Without forcing it on the
-	# monitor sees no signal on that input and may auto-scan, making the VCP
-	# 0x60 read-back flap. gdm keeps Xauthority outside $HOME, so DISPLAY=:0
-	# alone fails silently.
-	linux_ssh '
+h_display_on() {
+	# H's X often sits in DPMS Off; without this the monitor sees no DP-2
+	# signal and auto-scans inputs, making VCP 0x60 flap. gdm keeps the
+	# Xauthority outside $HOME, so DISPLAY=:0 alone fails silently.
+	h_ssh '
 		export DISPLAY=:0
 		if [ -f /run/user/$(id -u)/gdm/Xauthority ]; then
 			export XAUTHORITY=/run/user/$(id -u)/gdm/Xauthority
 		elif [ -f "$HOME/.Xauthority" ]; then
 			export XAUTHORITY="$HOME/.Xauthority"
 		fi
-		xrandr --output '"$LINUX_DISPLAY_OUTPUT"' --auto 2>/dev/null
+		xrandr --output DP-2 --auto 2>/dev/null
 		xset -dpms 2>/dev/null
 		xset dpms force on 2>/dev/null
 		xset s reset 2>/dev/null
 	' >/dev/null 2>&1
 }
 
-linux_display_ready() {
-	linux_ssh '
+h_display_ready() {
+	h_ssh '
 		export DISPLAY=:0
 		if [ -f /run/user/$(id -u)/gdm/Xauthority ]; then
 			export XAUTHORITY=/run/user/$(id -u)/gdm/Xauthority
@@ -100,9 +64,9 @@ linux_display_ready() {
 	' >/dev/null 2>&1
 }
 
-get_linux_live() {
+get_h_live() {
 	# Line 1: DPMS state (On/Off/empty); ddcutil output; Synergy client marker.
-	linux_ssh '
+	h_ssh '
 		export DISPLAY=:0
 		if [ -f /run/user/$(id -u)/gdm/Xauthority ]; then
 			export XAUTHORITY=/run/user/$(id -u)/gdm/Xauthority
@@ -114,197 +78,196 @@ get_linux_live() {
 		else
 			xset q 2>/dev/null | sed -n "s/^[[:space:]]*Monitor is //p" | head -1
 		fi
-		ddcutil -d '"$DDCUTIL_DISPLAY"' --maxtries 5,5,5 getvcp 60 2>/dev/null
+		ddcutil -d 1 --maxtries 5,5,5 getvcp 60 2>/dev/null
 		pgrep -x synergyc >/dev/null 2>&1 && echo SYNERGY_ON || echo SYNERGY_OFF
 	'
 }
 
-get_linux_input() {
-	linux_ssh "ddcutil -d $DDCUTIL_DISPLAY --maxtries 5,5,5 getvcp 60" |
+get_h() {
+	h_ssh "ddcutil -d 1 --maxtries 5,5,5 getvcp 60" |
 		sed -n 's/.*sl=\(0x[0-9a-fA-F]*\).*/\1/p' | tail -1
 }
 
-set_linux_input() {
-	linux_ssh "ddcutil -d $DDCUTIL_DISPLAY --maxtries 5,5,5 setvcp 60 $1"
-}
-
-get_mac_input() {
-	out=$(mac_ssh "$M1DDC display 1 get input" 2>/dev/null | tr -d '[:space:]')
+get_a() {
+	out=$(a_ssh "/opt/homebrew/bin/m1ddc display 1 get input" 2>/dev/null | tr -d '[:space:]')
 	case "$out" in
 	15 | 17 | 18) echo "$out" ;;
 	*) echo "" ;;
 	esac
 }
 
-mac_display_awake() {
+a_display_awake() {
 	# A mirrored external display reports ext_active=0 (the built-in is the
 	# active display), but the Mac is visibly awake. Treat that as awake so
 	# status/reconcile can still read the monitor input through m1ddc.
-	st=$(mac_state_line)
-	if [ "$(mac_field "$st" mirrored)" = "1" ]; then
+	st=$(air_state_line)
+	if [ "$(air_field "$st" mirrored)" = "1" ]; then
 		return 0
 	fi
-	# A live caffeinate PID means the Mac panel is being kept awake.
-	# Otherwise inspect system_profiler, ignoring the built-in "Color LCD"
-	# block so a sleeping external display is reported as asleep.
-	out=$(mac_ssh_status 'pid=$(cat /tmp/monitor-switch-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then echo CAFFEINATE; else system_profiler SPDisplaysDataType 2>/dev/null; fi')
+	# A live caffeinate PID means air's display is being kept awake;
+	# otherwise ask system_profiler. Verify the PID still belongs to
+	# caffeinate: the bounded caffeinate leaves a stale PID file behind.
+	out=$(a_ssh_status 'pid=$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then echo CAFFEINATE; else system_profiler SPDisplaysDataType 2>/dev/null; fi')
 	case "$out" in
 	*CAFFEINATE*) return 0 ;;
 	esac
-	block=$(printf '%s\n' "$out" | awk '
-		/^[[:space:]]+[^:]+:[[:space:]]*$/ {
-			name=$0
-			sub(/^[[:space:]]+/, "", name)
-			sub(/:[[:space:]]*$/, "", name)
-			if (name != "Displays" && name != "Color LCD") { inblock=1; print; next }
-			inblock=0
-		}
-		inblock { print }
-	')
-	[ -n "$block" ] || return 1
-	printf '%s\n' "$block" | grep -q 'Display Asleep: Yes' && return 1
+	printf '%s\n' "$out" | grep -q 'U27V4:' || return 1
+	if printf '%s\n' "$out" | grep -A12 'U27V4:' | grep -q 'Display Asleep: Yes'; then
+		return 1
+	fi
 	return 0
 }
 
-mac_caffeinate_start() {
-	# Keep the Mac panel awake for one display-sleep interval after switching
-	# to it. An unbounded caffeinate pins the panel forever; macOS already
-	# handles sleep while the user is active, so 20 minutes is enough.
-	mac_ssh 'pid=$(cat /tmp/monitor-switch-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/monitor-switch-caffeinate.pid; /usr/bin/nohup /usr/bin/caffeinate -d -u -t 1200 >/dev/null 2>&1 & echo $! > /tmp/monitor-switch-caffeinate.pid' >/dev/null 2>&1
-}
+air_state_line() { a_ssh_status "$AIRDISPLAY state"; }
+air_field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
 
-mac_caffeinate_stop() {
-	mac_ssh 'pid=$(cat /tmp/monitor-switch-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/monitor-switch-caffeinate.pid' >/dev/null 2>&1
-}
-
-mac_wake_display() {
-	# caffeinate -u is what actually wakes a sleeping panel; the bounded
-	# caffeinate only keeps it awake once it is on.
-	mac_ssh "/usr/bin/caffeinate -u -t 2" >/dev/null 2>&1
-}
-
-mac_layout() {
-	# $1 is mirror|restore (whitelisted by callers, never user input).
-	mac_ssh "$MAC_LAYOUT_CMD $1" >/dev/null 2>&1
-}
-
-mac_state_line() { mac_ssh_status "$MAC_LAYOUT_CMD state"; }
-mac_field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
-
-mac_caffeinate_ensure() {
-	if mac_ssh 'pid=$(cat /tmp/monitor-switch-caffeinate.pid 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate'; then
+a_caffeinate_ensure() {
+	if a_ssh 'pid=$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate'; then
 		return 0
 	fi
-	mac_caffeinate_start
+	a_caffeinate_start
 }
 
-ensure_mac_extended() {
-	# Restore and verify the extended layout. The helper can fail halfway;
-	# checking its state afterwards is more reliable than trusting one call.
-	mac_caffeinate_ensure
-	mac_wake_display
+ensure_air_extended() {
+	# Restore and *verify* the extended layout. The old code trusted the
+	# helper's exit status, which could be zero even when unmirror failed.
+	a_caffeinate_ensure
+	a_wake_display
 	i=0
 	while [ $i -lt 3 ]; do
-		mac_layout restore
-		st=$(mac_state_line)
-		ext=$(mac_field "$st" external)
-		mir=$(mac_field "$st" mirrored)
-		act=$(mac_field "$st" ext_active)
+		a_airdisplay restore
+		st=$(air_state_line)
+		ext=$(air_field "$st" external)
+		mir=$(air_field "$st" mirrored)
+		act=$(air_field "$st" ext_active)
 		if [ -n "$ext" ] && [ "$ext" != "0" ] && [ "$mir" = "0" ] && [ "$act" = "1" ]; then
 			return 0
 		fi
 		sleep 2
-		mac_wake_display
+		a_wake_display
 		i=$((i + 1))
 	done
 	return 1
 }
 
-ensure_mac_mirror() {
-	st=$(mac_state_line)
-	ext=$(mac_field "$st" external)
-	mir=$(mac_field "$st" mirrored)
-	act=$(mac_field "$st" ext_active)
+ensure_air_mirror() {
+	st=$(air_state_line)
+	ext=$(air_field "$st" external)
+	mir=$(air_field "$st" mirrored)
+	act=$(air_field "$st" ext_active)
+	# No external display, or it is already mirrored/inactive: nothing to do.
 	if [ "$mir" = "1" ] || [ -z "$ext" ] || [ "$ext" = "0" ] || [ "$act" != "1" ]; then
 		return 0
 	fi
-	mac_caffeinate_ensure
-	mac_wake_display
+	a_caffeinate_ensure
+	a_wake_display
 	sleep 1
-	mac_layout mirror
-	st=$(mac_state_line)
-	[ "$(mac_field "$st" mirrored)" = "1" ]
+	a_airdisplay mirror
+	st=$(air_state_line)
+	[ "$(air_field "$st" mirrored)" = "1" ]
 }
 
 actual_input() {
-	if linux_ping && linux_ssh_ok; then
-		cur=$(get_linux_input)
+	if h_ping && h_ssh_ok; then
+		cur=$(get_h)
 		case "$cur" in
 		0x0f | 0x11 | 0x12) echo "$cur"; return 0 ;;
 		esac
 	fi
-	# Do not gate this on mac_display_awake: a mirrored external display is
+	# Do not gate this on a_display_awake: a mirrored external display is
 	# reported inactive even though its DDC link still answers.
-	av=$(get_mac_input)
+	av=$(get_a)
 	if [ -n "$av" ]; then
-		mac_to_hex "$av"
+		a_to_hex "$av"
 	fi
 }
 
 reconcile_state() {
-	linux_awake=0
-	if linux_ping && linux_ssh_ok; then linux_awake=1; fi
-	st=$(mac_state_line)
-	mir=$(mac_field "$st" mirrored)
-	ext=$(mac_field "$st" external)
-	act=$(mac_field "$st" ext_active)
+	h_awake=0
+	if h_ping && h_ssh_ok; then h_awake=1; fi
+	read_state
+	if [ "$ST_SOURCE" = "off" ]; then
+		json true off "$ST_INPUT" "$h_awake" 1 "保持关闭状态"
+		return 0
+	fi
+	st=$(air_state_line)
+	mir=$(air_field "$st" mirrored)
+	ext=$(air_field "$st" external)
+	act=$(air_field "$st" ext_active)
 	cur=$(actual_input)
 	inferred=0
-	if [ -z "$cur" ] && [ "$linux_awake" = "0" ] && [ "$mir" = "1" ]; then
-		# Linux is down and the Mac is mirrored: m1ddc cannot read through
-		# a mirror, but the monitor has auto-scanned to the Mac.
+	if [ -z "$cur" ] && [ "$h_awake" = "0" ] && [ "$mir" = "1" ]; then
+		# H is down and the Mac is mirrored: m1ddc cannot read through a
+		# mirror, but the monitor has auto-scanned to air.
 		cur=0x12
 		inferred=1
 	fi
 	case "$cur" in
 	0x0f)
-		if [ "$linux_awake" = "1" ] && [ "$mir" != "1" ] && [ -n "$ext" ] && [ "$ext" != "0" ] && [ "$act" = "1" ]; then
-			if ! ensure_mac_mirror; then
-				echo "linux 0x0f" >"$STATE"
-				json false linux 0x0f "$linux_awake" 0 "Input is Linux but the Mac could not be mirrored"
+		if [ "$h_awake" = "1" ] && [ "$mir" != "1" ] && [ -n "$ext" ] && [ "$ext" != "0" ] && [ "$act" = "1" ]; then
+			if ! ensure_air_mirror; then
+				echo "h 0x0f" >"$STATE"
+				json false h 0x0f "$h_awake" 0 "布局状态是 H，但 Mac 无法进入镜像"
 				return 0
 			fi
 		fi
-		mac_caffeinate_stop
-		if [ "$linux_awake" = "1" ] && [ -n "$LINUX_NO_SLEEP_FILE" ]; then
-			linux_ssh "touch '$LINUX_NO_SLEEP_FILE'" >/dev/null 2>&1
+		a_caffeinate_stop
+		if [ "$h_awake" = "1" ]; then
+			h_ssh "touch /home/tujinge/.no-auto-sleep" >/dev/null 2>&1
 		fi
-		echo "linux 0x0f" >"$STATE"
-		json true linux 0x0f "$linux_awake" 0 "State reconciled: Linux"
+		echo "h 0x0f" >"$STATE"
+		json true h 0x0f "$h_awake" 0 "状态已对账：H"
 		;;
 	0x12)
 		if [ "$mir" = "1" ] || [ -z "$ext" ] || [ "$ext" = "0" ] || [ "$act" != "1" ]; then
-			if ! ensure_mac_extended; then
-				echo "mac 0x12" >"$STATE"
-				json false mac 0x12 "$linux_awake" 0 "Input is macOS but the display layout is still mirrored"
+			if ! ensure_air_extended; then
+				echo "air 0x12" >"$STATE"
+				json false air 0x12 "$h_awake" 0 "输入是 air，但 Mac 显示布局仍是镜像"
 				return 0
 			fi
 		fi
-		if [ "$linux_awake" = "1" ] && [ -n "$LINUX_NO_SLEEP_FILE" ]; then
-			linux_ssh "rm -f '$LINUX_NO_SLEEP_FILE'" >/dev/null 2>&1
+		if [ "$h_awake" = "1" ]; then
+			h_ssh "rm -f /home/tujinge/.no-auto-sleep" >/dev/null 2>&1
 		fi
-		echo "mac 0x12" >"$STATE"
+		echo "air 0x12" >"$STATE"
 		if [ "$inferred" = "1" ]; then
-			json true mac 0x12 "$linux_awake" 0 "State reconciled: macOS (Linux unreachable, recovered from mirror)"
+			json true air 0x12 "$h_awake" 0 "状态已对账：air（H 不可达，按镜像态恢复）"
 		else
-			json true mac 0x12 "$linux_awake" 0 "State reconciled: macOS"
+			json true air 0x12 "$h_awake" 0 "状态已对账：air"
 		fi
 		;;
 	*)
 		read_state
-		json true "$ST_SOURCE" "$ST_INPUT" "$linux_awake" 1 "Cannot read the current input; state unchanged"
+		json true "$ST_SOURCE" "$ST_INPUT" "$h_awake" 1 "无法读取当前输入，状态保持不变"
 		;;
 	esac
+}
+
+set_h() {
+	h_ssh "ddcutil -d 1 --maxtries 5,5,5 setvcp 60 $1"
+}
+
+a_caffeinate_start() {
+	# Keep air's display awake for one display-sleep interval after
+	# switching to air. Unbounded caffeinate kept the Mac (and the room)
+	# lit all night; macOS already handles sleep while the user is active,
+	# so 20 minutes covers the switch without pinning the panel forever.
+	a_ssh 'pid=$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/monitor-caffeinate.pid; /usr/bin/nohup /usr/bin/caffeinate -d -u -t 1200 >/dev/null 2>&1 & echo $! > /tmp/monitor-caffeinate.pid' >/dev/null 2>&1
+}
+
+a_caffeinate_stop() {
+	a_ssh 'pid=$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/monitor-caffeinate.pid' >/dev/null 2>&1
+}
+
+a_wake_display() {
+	# caffeinate -u is what actually wakes a sleeping panel; the bounded
+	# caffeinate only keeps it awake once it is on.
+	a_ssh "/usr/bin/caffeinate -u -t 2" >/dev/null 2>&1
+}
+
+a_airdisplay() {
+	# $1 is mirror|restore (whitelisted by callers, never user input).
+	a_ssh "$AIRDISPLAY $1" >/dev/null 2>&1
 }
 
 monitor_toggle_restart() {
@@ -314,24 +277,24 @@ monitor_toggle_restart() {
 	:
 }
 
-restore_mac_layout_safe() {
-	# Used on every failed switch-to-Linux path. Wake first, retry once, and
-	# leave the Mac in a layout where the menu bar toggle is still reachable.
-	mac_caffeinate_start
-	mac_wake_display
-	mac_layout restore
+restore_air_layout_safe() {
+	# Used on every failed switch-to-H path. Wake first, retry once, and
+	# always restart the menu bar app so the toggle is never left on an
+	# invisible external main display.
+	a_caffeinate_start
+	a_wake_display
+	a_airdisplay restore
 	sleep 1
-	mac_wake_display
-	mac_layout restore
+	a_wake_display
+	a_airdisplay restore
 	monitor_toggle_restart
 }
 
 synergy_server_start() {
-	[ "$ENABLE_SYNERGY" = "1" ] || return 1
-	mac_ssh 'launchctl bootout gui/$(id -u)/com.example.monitorswitch.synergy-server 2>/dev/null; launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/com.example.monitorswitch.synergy-server.plist" 2>/dev/null; launchctl kickstart -k gui/$(id -u)/com.example.monitorswitch.synergy-server 2>/dev/null' >/dev/null 2>&1
+	a_ssh 'launchctl bootout gui/501/com.monitor.synergy-server 2>/dev/null; launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.monitor.synergy-server.plist 2>/dev/null; launchctl kickstart -k gui/501/com.monitor.synergy-server 2>/dev/null' >/dev/null 2>&1
 	i=0
 	while [ $i -lt 6 ]; do
-		if mac_ssh 'netstat -an | grep -q "24800.*LISTEN"'; then
+		if a_ssh 'netstat -an | grep -q "24800.*LISTEN"'; then
 			return 0
 		fi
 		sleep 1
@@ -341,27 +304,23 @@ synergy_server_start() {
 }
 
 synergy_server_stop() {
-	[ "$ENABLE_SYNERGY" = "1" ] || return 0
-	mac_ssh 'launchctl bootout gui/$(id -u)/com.example.monitorswitch.synergy-server 2>/dev/null' >/dev/null 2>&1
+	a_ssh 'launchctl bootout gui/501/com.monitor.synergy-server 2>/dev/null' >/dev/null 2>&1
 }
 
 synergy_client_start() {
-	[ "$ENABLE_SYNERGY" = "1" ] || return 0
-	linux_ssh "pkill -x synergyc 2>/dev/null; DISPLAY=:0 nohup synergyc --no-daemon --name $SYNERGY_CLIENT_NAME '$MAC_LAN_HOST' >/tmp/synergyc.log 2>&1 &" >/dev/null 2>&1
+	h_ssh 'pkill -x synergyc 2>/dev/null; DISPLAY=:0 nohup synergyc --no-daemon --name H 192.168.8.223 >/tmp/synergyc.log 2>&1 &' >/dev/null 2>&1
 }
 
 synergy_client_stop() {
-	[ "$ENABLE_SYNERGY" = "1" ] || return 0
-	linux_ssh 'pkill -x synergyc 2>/dev/null' >/dev/null 2>&1
+	h_ssh 'pkill -x synergyc 2>/dev/null' >/dev/null 2>&1
 }
 
 synergy_client_on() {
-	[ "$ENABLE_SYNERGY" = "1" ] || return 1
-	out=$(linux_ssh 'pgrep -x synergyc >/dev/null 2>&1 && echo on || echo off' 2>/dev/null)
+	out=$(h_ssh 'pgrep -x synergyc >/dev/null 2>&1 && echo on || echo off' 2>/dev/null)
 	[ "$out" = "on" ]
 }
 
-mac_to_hex() {
+a_to_hex() {
 	case "$1" in
 	15) echo 0x0f ;;
 	17) echo 0x11 ;;
@@ -372,29 +331,37 @@ mac_to_hex() {
 
 source_of() {
 	case "$1" in
-	0x0f) echo linux ;;
-	0x12) echo mac ;;
+	0x0f) echo h ;;
+	0x12) echo air ;;
 	0x11) echo hdmi1 ;;
 	*) echo unknown ;;
 	esac
 }
 
-wake_linux() {
+reset_h_idle_watch() {
+	# The idle watcher stops probing while H is asleep (to avoid waking its
+	# NIC). A tool-driven wake must clear that pause, otherwise H can stay
+	# awake until the watcher's next 30-minute probe.
+	rm -f /usr/local/var/h-idle-watch/asleep_since
+	echo 0 > /usr/local/var/h-idle-watch/streak 2>/dev/null
+}
+
+wake_h() {
 	# Already awake and SSH-ready?
-	if linux_ping && linux_ssh_ok; then
+	if h_ping && h_ssh_ok; then
+		reset_h_idle_watch
 		return 0
 	fi
-	log "waking Linux host"
-	if [ -n "$LINUX_WAKE_CMD" ] && [ -x "$LINUX_WAKE_CMD" ]; then
-		"$LINUX_WAKE_CMD" >/dev/null 2>&1
-	fi
+	log "waking H"
+	/usr/local/bin/h-wake >/dev/null 2>&1
 	i=0
 	while [ $i -lt 20 ]; do
 		sleep 1
-		if linux_ping; then
+		if h_ping; then
 			j=0
 			while [ $j -lt 6 ]; do
-				if linux_ssh_ok; then
+				if h_ssh_ok; then
+					reset_h_idle_watch
 					return 0
 				fi
 				sleep 1
@@ -407,18 +374,18 @@ wake_linux() {
 	return 1
 }
 
-set_verify_linux() {
+set_verify_h() {
 	# ddcutil 0.8.6 often prints "Display not found" after a successful
 	# switch; the read-back is the source of truth.
 	val=$1
-	set_linux_input "$val" >/dev/null 2>&1
+	set_h "$val" >/dev/null 2>&1
 	sleep 2
-	cur=$(get_linux_input)
+	cur=$(get_h)
 	[ "$cur" = "$val" ] && return 0
 	# one more try
-	set_linux_input "$val" >/dev/null 2>&1
+	set_h "$val" >/dev/null 2>&1
 	sleep 2
-	cur=$(get_linux_input)
+	cur=$(get_h)
 	[ "$cur" = "$val" ] && return 0
 	return 1
 }
@@ -438,19 +405,19 @@ qs=${QUERY_STRING:-}
 action=${qs#action=}
 action=${action%%&*}
 case "$action" in
-linux | mac | reconcile | status) ;;
+h | air | off | reconcile | status) ;;
 *) action=status ;;
 esac
 
 # ---- status ----
 if [ "$action" = status ]; then
-	linux_awake=0
+	h_awake=0
 	cur=""
 	dpms=""
 	stale=0
-	if linux_ping && linux_ssh_ok; then
-		linux_awake=1
-		live=$(get_linux_live)
+	if h_ping && h_ssh_ok; then
+		h_awake=1
+		live=$(get_h_live)
 		syn=$(printf '%s\n' "$live" | sed -n 's/^SYNERGY_\(ON\|OFF\)$/\1/p' | tail -1)
 		case "$syn" in
 		ON) SYNERGY_STATE=on ;;
@@ -460,24 +427,24 @@ if [ "$action" = status ]; then
 		dpms=$(printf '%s\n' "$live" | head -1)
 		cur=$(printf '%s\n' "$live" | sed -n 's/.*sl=\(0x[0-9a-fA-F]*\).*/\1/p' | tail -1)
 		if [ "$dpms" = "Off" ]; then
-			# The Linux DP signal is blanked; the monitor may be auto-scanning.
+			# DP-1 signal is blanked; the monitor may be auto-scanning.
 			cur=""
 		fi
 	fi
 	if [ -z "$cur" ]; then
-		if mac_display_awake; then
-			av=$(get_mac_input)
-			mac_cur=$(mac_to_hex "$av")
-			if [ -n "$mac_cur" ]; then
-				cur=$mac_cur
+		if a_display_awake; then
+			av=$(get_a)
+			air_cur=$(a_to_hex "$av")
+			if [ -n "$air_cur" ]; then
+				cur=$air_cur
 			fi
 		fi
 	fi
-	if [ -z "$cur" ] && [ "$linux_awake" = "0" ]; then
-		# A mirrored external display cannot answer m1ddc, but with Linux
-		# unreachable the monitor has auto-scanned to the Mac.
-		st=$(mac_state_line)
-		if [ "$(mac_field "$st" mirrored)" = "1" ]; then
+	if [ -z "$cur" ] && [ "$h_awake" = "0" ]; then
+		# A mirrored external display cannot answer m1ddc, but with H
+		# unreachable the monitor has auto-scanned to air.
+		st=$(air_state_line)
+		if [ "$(air_field "$st" mirrored)" = "1" ]; then
 			cur=0x12
 		fi
 	fi
@@ -486,14 +453,18 @@ if [ "$action" = status ]; then
 		cur=$ST_INPUT
 		stale=1
 	fi
+	if [ "$stale" = 1 ] && [ "$ST_SOURCE" = "off" ]; then
+		json true off "$ST_INPUT" "$h_awake" 1 "显示器已关闭（air/H 显示输出已关闭）"
+		exit 0
+	fi
 	src=$(source_of "$cur")
 	[ "$src" = unknown ] && src=$ST_SOURCE
 	if [ -z "$cur" ]; then
-		json false unknown "" "$linux_awake" "$stale" "Cannot read the current input source"
+		json false unknown "" "$h_awake" "$stale" "无法读取当前输入源"
 	elif [ "$stale" = 1 ]; then
-		json true "$src" "$cur" "$linux_awake" 1 "Linux display is off or the macOS panel is asleep; showing the last known state"
+		json true "$src" "$cur" "$h_awake" 1 "H 屏幕已黑屏或 air 屏幕睡眠，显示器可能在自动扫描；仅供参考"
 	else
-		json true "$src" "$cur" "$linux_awake" 0 ""
+		json true "$src" "$cur" "$h_awake" 0 ""
 	fi
 	exit 0
 fi
@@ -502,155 +473,182 @@ fi
 exec 9>"$LOCK"
 if ! flock -n 9; then
 	read_state
-	json false "$ST_SOURCE" "$ST_INPUT" 0 1 "Another switch is in progress; try again shortly"
+	json false "$ST_SOURCE" "$ST_INPUT" 0 1 "另一个切换正在进行，请稍后"
 	exit 0
 fi
 
 log "action=$action"
+
+# ---- action = off ----
+# The panel is only truly dark when neither machine drives it: blank H's DP
+# output and put air's displays to sleep. The existing air/H buttons wake and
+# re-select an input.
+if [ "$action" = "off" ]; then
+	h_awake=0
+	synergy_client_stop
+	synergy_server_stop
+	a_caffeinate_stop
+	if h_ping && h_ssh_ok; then
+		h_awake=1
+		h_ssh '
+			export DISPLAY=:0
+			if [ -f /run/user/$(id -u)/gdm/Xauthority ]; then
+				export XAUTHORITY=/run/user/$(id -u)/gdm/Xauthority
+			elif [ -f "$HOME/.Xauthority" ]; then
+				export XAUTHORITY="$HOME/.Xauthority"
+			fi
+			xset dpms force off 2>/dev/null
+		' >/dev/null 2>&1
+		h_ssh "rm -f /home/tujinge/.no-auto-sleep" >/dev/null 2>&1
+		reset_h_idle_watch
+	fi
+	a_ssh '/usr/bin/pmset displaysleepnow' >/dev/null 2>&1
+	read_state
+	[ -n "$ST_INPUT" ] || ST_INPUT=0x12
+	echo "off $ST_INPUT" >"$STATE"
+	json true off "$ST_INPUT" "$h_awake" 0 "已关闭：air/H 显示输出已关闭，点「切到 H」或「切到 air」恢复"
+	exit 0
+fi
 
 if [ "$action" = reconcile ]; then
 	reconcile_state
 	exit 0
 fi
 
-if [ "$action" = linux ]; then
-	if ! wake_linux; then
-		restore_mac_layout_safe
-		echo "mac 0x12" >"$STATE"
-		json false mac 0x12 0 1 "Linux host did not wake (powered off or WoL failed); stayed on macOS"
+if [ "$action" = h ]; then
+	if ! wake_h; then
+		restore_air_layout_safe
+		echo "air 0x12" >"$STATE"
+		json false air 0x12 0 1 "H 唤醒失败（可能已关机或 WoL 未生效），已恢复 air"
 		exit 0
 	fi
-	# Wake the Linux display so the monitor sees an active signal on that
-	# input before VCP 0x60 is changed.
-	linux_display_on
+	# Wake H's screen so DP-2 has an active signal. Must use gdm's
+	# Xauthority; DISPLAY=:0 alone fails silently and leaves H in DPMS Off,
+	# which makes the monitor auto-scan back to air after VCP 0x60 is set.
+	h_display_on
 	sleep 1
-	if ! linux_display_ready; then
-		linux_display_on
+	if ! h_display_ready; then
+		h_display_on
 		sleep 1
 	fi
-	if ! linux_display_ready; then
-		restore_mac_layout_safe
-		echo "mac 0x12" >"$STATE"
-		json false mac 0x12 1 0 "Linux display did not turn on (DPMS off); stayed on macOS"
+	if ! h_display_ready; then
+		restore_air_layout_safe
+		echo "air 0x12" >"$STATE"
+		json false air 0x12 1 0 "H 屏幕无法点亮（DPMS 未开启），已留在 air"
 		exit 0
 	fi
 	SYNERGY_STATE=off
-	# IMPORTANT: mirror the Mac's external display BEFORE switching the
-	# monitor to Linux. After the monitor switches away the Mac's external
-	# panel goes inactive and CoreGraphics mirroring fails.
-	mac_caffeinate_start
-	mac_wake_display
+	# IMPORTANT: mirror air's external display BEFORE switching the monitor
+	# to H. After the monitor switches away, air's external panel goes
+	# inactive/asleep and CoreGraphics mirroring fails.
+	a_caffeinate_start
+	a_wake_display
 	sleep 1
-	if ! mac_layout mirror; then
+	if ! a_airdisplay mirror; then
 		sleep 1
-		if ! mac_layout mirror; then
+		if ! a_airdisplay mirror; then
 			synergy_server_stop
 			synergy_client_stop
-			restore_mac_layout_safe
-			echo "mac 0x12" >"$STATE"
-			json false mac 0x12 1 0 "Could not change the macOS display layout; stayed on macOS"
+			restore_air_layout_safe
+			echo "air 0x12" >"$STATE"
+			json false air 0x12 1 0 "air 显示布局切换失败，已留在 air"
 			exit 0
 		fi
 	fi
 	# The status item must move from the old external main display to the
 	# built-in (now main after mirroring).
 	monitor_toggle_restart
-	# Mirroring can take a couple of seconds; the Linux display may have
-	# blanked again in the meantime. Re-wake and re-check before switching.
-	linux_display_on
+	# Mirroring can take a couple of seconds; H may have blanked again in
+	# the meantime. Re-wake and re-check immediately before switching input.
+	h_display_on
 	sleep 1
-	if ! linux_display_ready; then
-		linux_display_on
+	if ! h_display_ready; then
+		h_display_on
 		sleep 1
 	fi
-	if ! linux_display_ready; then
+	if ! h_display_ready; then
 		synergy_server_stop
 		synergy_client_stop
-		restore_mac_layout_safe
-		echo "mac 0x12" >"$STATE"
-		json false mac 0x12 1 0 "Linux display went dark again after mirroring; stayed on macOS"
+		restore_air_layout_safe
+		echo "air 0x12" >"$STATE"
+		json false air 0x12 1 0 "H 屏幕在镜像后再次黑屏，已恢复 air"
 		exit 0
 	fi
-	if set_verify_linux 0x0f; then
-		echo "linux 0x0f" >"$STATE"
-		# Linux now drives the monitor; let the Mac panel sleep again.
-		mac_caffeinate_stop
-		if [ -n "$LINUX_NO_SLEEP_FILE" ]; then
-			linux_ssh "touch '$LINUX_NO_SLEEP_FILE'" >/dev/null 2>&1
-		fi
+	if set_verify_h 0x0f; then
+		echo "h 0x0f" >"$STATE"
+		# H now drives the monitor; let air's built-in panel sleep again.
+		a_caffeinate_stop
+		# Keep H awake while it is the displayed source.
+		h_ssh "touch /home/tujinge/.no-auto-sleep" >/dev/null 2>&1
 		synergy_note=""
-		if [ "$ENABLE_SYNERGY" = "1" ]; then
-			if synergy_server_start; then
-				synergy_client_start
-				sleep 2
-				if synergy_client_on; then
-					SYNERGY_STATE=on
-					synergy_note=", Synergy enabled"
-				else
-					SYNERGY_STATE=off
-					synergy_note=", but the Linux client did not connect"
-				fi
+		if synergy_server_start; then
+			synergy_client_start
+			sleep 2
+			if synergy_client_on; then
+				SYNERGY_STATE=on
+				synergy_note="，Synergy 已启用"
 			else
 				SYNERGY_STATE=off
-				synergy_note=", but the Synergy server did not start"
+				synergy_note="，但 H 客户端未连上"
 			fi
 		else
 			SYNERGY_STATE=off
+			synergy_note="，但 Synergy server 未启动"
 		fi
-		json true linux 0x0f 1 0 "Switched to Linux${synergy_note}"
+		json true h 0x0f 1 0 "已切换到 H${synergy_note}"
 	else
-		# Input switch failed after mirroring: restore the Mac's display so
-		# the user is not left with an invisible desktop.
+		# Input switch failed after mirroring: restore air's display so the
+		# user is not left with an invisible desktop.
 		synergy_server_stop
 		synergy_client_stop
-		restore_mac_layout_safe
-		echo "mac 0x12" >"$STATE"
-		json false mac 0x12 1 0 "Switch to Linux failed; restored macOS"
+		restore_air_layout_safe
+		echo "air 0x12" >"$STATE"
+		json false air 0x12 1 0 "切换到 H 失败，已恢复 air"
 	fi
 	exit 0
 fi
 
-# ---- action = mac ----
-linux_awake=0
+# ---- action = air ----
+h_awake=0
 ok=0
 note=""
 SYNERGY_STATE=off
-# Switch the monitor input FIRST, while the Linux host is still displayed and
-# its DDC link is reliable. Restoring the Mac display before this caused the
-# "monitor stays on Linux but the Mac desktop moved to an invisible external
-# display" state, taking the menu bar toggle with it.
-if linux_ping; then
+# Switch the monitor input FIRST, while H is still displayed and its DDC
+# is reliable. Restoring air's display before this caused the "screen stays
+# H but air's desktop moved to the invisible external display" state, taking
+# the menu bar toggle with it.
+if h_ping; then
 	synergy_client_stop
 fi
 synergy_server_stop
-if linux_ping && linux_ssh_ok; then
-	linux_awake=1
-	# The Linux host may have DPMS-blanked its output; force it on for DDC.
-	linux_display_on
-	set_verify_linux 0x12 && ok=1
+if h_ping && h_ssh_ok; then
+	h_awake=1
+	# H may have DPMS-blanked its DP output; force it on for reliable DDC.
+	h_display_on
+	set_verify_h 0x12 && ok=1
 fi
-if [ $ok -eq 0 ] && ! linux_ping; then
-	st=$(mac_state_line)
-	if [ "$(mac_field "$st" mirrored)" = "1" ]; then
-		# Linux is down and the Mac is already mirrored: the monitor has
-		# auto-scanned to macOS. m1ddc cannot read through a mirror, so
-		# accept this as the macOS input and continue to restore.
+if [ $ok -eq 0 ] && ! h_ping; then
+	st=$(air_state_line)
+	if [ "$(air_field "$st" mirrored)" = "1" ]; then
+		# H is down and the Mac is already mirrored: the monitor has
+		# auto-scanned to air. m1ddc cannot read through a mirror, so
+		# accept this as the air input and continue to restore.
 		ok=1
-		note="Linux unreachable; recovered macOS from mirror"
+		note="H 不可达，按镜像态恢复 air"
 	fi
 fi
 if [ $ok -eq 0 ]; then
-	# Linux asleep/unreachable, or its DDC failed: try m1ddc on the Mac.
-	# The Mac panel may have gone to sleep while it was the displayed
-	# source, so wake it first or m1ddc has no DDC link to talk over.
-	mac_caffeinate_start
-	mac_wake_display
+	# H asleep/unreachable, or H DDC failed: try air's m1ddc. Air's
+	# panel may have gone to sleep while it was the displayed source,
+	# so wake it first or m1ddc has no DDC link to talk over.
+	a_caffeinate_start
+	a_wake_display
 	sleep 2
-	mac_ssh "$M1DDC display 1 set input 18" >/dev/null 2>&1
+	a_ssh "/opt/homebrew/bin/m1ddc display 1 set input 18" >/dev/null 2>&1
 	i=0
 	while [ $i -lt 4 ]; do
 		sleep 2
-		av=$(get_mac_input)
+		av=$(get_a)
 		if [ "$av" = "18" ]; then
 			ok=1
 			break
@@ -659,36 +657,35 @@ if [ $ok -eq 0 ]; then
 	done
 fi
 if [ $ok -ne 1 ]; then
-	# Do NOT restore the Mac's extended layout on failure: that would put the
-	# menu bar item on an invisible external main display. Keep/force the
-	# mirrored desktop so the toggle stays on the built-in screen.
-	mac_wake_display
-	mac_layout mirror
+	# Do NOT restore air's 5K layout on failure: that would put the menu bar
+	# item on an invisible external main display. Keep/force the mirrored
+	# desktop so the toggle stays on the built-in screen and can be retried.
+	a_wake_display
+	a_airdisplay mirror
 	monitor_toggle_restart
-	mac_caffeinate_stop
-	echo "linux 0x0f" >"$STATE"
-	json false linux 0x0f "$linux_awake" 1 "Switch to macOS failed: input not confirmed; stayed on Linux"
+	a_caffeinate_stop
+	echo "h 0x0f" >"$STATE"
+	json false h 0x0f "$h_awake" 1 "切换 air 失败：未确认输入源；已保持 H，toggle 仍在内建屏"
 	exit 0
 fi
-# Input is macOS now. Only now restore the extended desktop and move the
+# Input is air now. Only now restore the 5K extended desktop and move the
 # status item to the external main display.
-if linux_ping; then
-	if [ -n "$LINUX_NO_SLEEP_FILE" ]; then
-		linux_ssh "rm -f '$LINUX_NO_SLEEP_FILE'" >/dev/null 2>&1
-	fi
+if h_ping; then
+	h_ssh "rm -f /home/tujinge/.no-auto-sleep" >/dev/null 2>&1
+	reset_h_idle_watch
 fi
-mac_caffeinate_start
-mac_wake_display
+a_caffeinate_start
+a_wake_display
 sleep 1
-mac_layout_ok=0
-if ensure_mac_extended; then
-	mac_layout_ok=1
+air_layout_ok=0
+if ensure_air_extended; then
+	air_layout_ok=1
 fi
 monitor_toggle_restart
-echo "mac 0x12" >"$STATE"
-[ -n "$note" ] || note="Switched to macOS; Synergy stopped"
-if [ "$mac_layout_ok" != "1" ]; then
-	note="$note; macOS display layout restore failed"
+echo "air 0x12" >"$STATE"
+[ -n "$note" ] || note="已切换到 air，Synergy 已关闭"
+if [ "$air_layout_ok" != "1" ]; then
+	note="$note；air 显示布局恢复失败"
 fi
-json true mac 0x12 "$linux_awake" 0 "$note"
+json true air 0x12 "$h_awake" 0 "$note"
 exit 0

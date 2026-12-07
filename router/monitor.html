@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Monitor Switch</title>
+<title>U27V4 显示器切换</title>
 <style>
   :root {
     color-scheme: dark;
@@ -12,8 +12,8 @@
     --line: #243149;
     --text: #e6edf7;
     --muted: #93a4bd;
-    --linux: #4f8cff;
-    --mac: #34d399;
+    --h: #4f8cff;
+    --air: #34d399;
     --warn: #fbbf24;
     --err: #fb7185;
   }
@@ -24,7 +24,8 @@
     padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
     background: radial-gradient(1100px 600px at 50% -10%, #17264a 0%, var(--bg) 55%);
     color: var(--text);
-    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     display: flex;
     justify-content: center;
   }
@@ -51,14 +52,15 @@
   .label { color: var(--muted); font-size: 12.5px; letter-spacing: .4px; }
   .badge {
     display: inline-flex; align-items: center; gap: 8px;
-    min-width: 92px; justify-content: center;
+    min-width: 82px; justify-content: center;
     padding: 6px 13px; border-radius: 999px;
     font-weight: 700; font-size: 15px;
     border: 1px solid transparent;
   }
   .badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-  .badge.linux { color: #cfe0ff; background: rgba(79,140,255,.14); border-color: rgba(79,140,255,.35); }
-  .badge.mac { color: #c8ffe9; background: rgba(52,211,153,.13); border-color: rgba(52,211,153,.35); }
+  .badge.h { color: #cfe0ff; background: rgba(79,140,255,.14); border-color: rgba(79,140,255,.35); }
+  .badge.air { color: #c8ffe9; background: rgba(52,211,153,.13); border-color: rgba(52,211,153,.35); }
+  .badge.off { color: #cbd5e1; background: rgba(148,163,184,.15); border-color: rgba(148,163,184,.35); }
   .badge.unknown { color: var(--muted); background: rgba(147,164,189,.1); border-color: rgba(147,164,189,.25); }
   .meta { margin-top: 10px; color: var(--muted); font-size: 13px; }
   .stale { margin-top: 6px; color: var(--warn); font-size: 12.5px; }
@@ -73,8 +75,8 @@
   .btn:hover { filter: brightness(1.06); }
   .btn:active { transform: translateY(1px); }
   .btn:disabled { opacity: .5; cursor: not-allowed; }
-  .btn.linux { background: linear-gradient(180deg, #77a7ff, var(--linux)); }
-  .btn.mac { background: linear-gradient(180deg, #66e6b8, var(--mac)); }
+  .btn.h { background: linear-gradient(180deg, #77a7ff, var(--h)); }
+  .btn.air { background: linear-gradient(180deg, #66e6b8, var(--air)); }
   .btn.ghost {
     width: 100%; padding: 11px 12px; font-size: 13.5px; font-weight: 600;
     color: var(--text); background: rgba(255,255,255,.035);
@@ -110,41 +112,44 @@
 <body>
 <main class="card">
   <header>
-    <h1>Monitor Switch</h1>
-    <p class="sub">Shared display · DDC/CI · Linux / macOS</p>
+    <h1>U27V4 显示器切换</h1>
+    <p class="sub">GL-MT6000 · DDC/CI · H (DP-1) / air (HDMI-2)</p>
   </header>
 
   <section class="status" aria-live="polite">
     <div class="status-top">
-      <span class="label">Current source</span>
-      <span id="badge" class="badge unknown">Reading…</span>
+      <span class="label">当前显示</span>
+      <span id="badge" class="badge unknown">读取中</span>
     </div>
-    <div id="meta" class="meta">Reading input source…</div>
-    <div id="stale" class="stale" hidden>Showing the last known state</div>
+    <div id="meta" class="meta">正在读取输入源…</div>
+    <div id="stale" class="stale" hidden>显示的是上次已知状态</div>
   </section>
 
   <section class="actions">
-    <button id="btn-linux" class="btn linux" type="button">Switch to Linux</button>
-    <button id="btn-mac" class="btn mac" type="button">Switch to macOS</button>
+    <button id="btn-h" class="btn h" type="button">切到 H</button>
+    <button id="btn-air" class="btn air" type="button">切到 air</button>
   </section>
 
   <div class="row">
-    <button id="btn-refresh" class="btn ghost" type="button">Refresh status</button>
-    <button id="btn-repair" class="btn ghost" type="button">Repair display layout</button>
+    <button id="btn-off" class="btn ghost" type="button">关闭显示器</button>
+    <button id="btn-refresh" class="btn ghost" type="button">刷新状态</button>
+    <button id="btn-repair" class="btn ghost" type="button">修复布局</button>
     <span id="updated" class="updated"></span>
   </div>
 
   <p id="msg" class="msg" aria-live="polite"></p>
 
   <details class="help">
-    <summary>How it works</summary>
+    <summary>说明</summary>
     <ul>
-      <li>The Linux host is the DDC/CI controller. It can switch the monitor input even while the monitor is showing macOS.</li>
-      <li>Switching to Linux wakes it with Wake-on-LAN if needed, forces its display output on, and keeps it awake while selected.</li>
-      <li>Switching to macOS changes the input first, then restores the saved macOS display layout.</li>
-      <li>If the Linux host sleeps or powers off and the monitor auto-scans back to macOS, the page and the optional cron reconcile job repair the mirrored layout automatically.</li>
-      <li>Optional Synergy integration lets the macOS keyboard and trackpad control the Linux host.</li>
-      <li>Buttons are locked while a switch is running; status refreshes automatically afterwards.</li>
+      <li>H 接显示器 DisplayPort-1，air 接 HDMI-2；两边是同一台 AOC U27V4。</li>
+      <li>H 睡眠时点「切到 H」会先发 WoL 唤醒，通常需要 10–20 秒。</li>
+      <li>切到 H 后会点亮 H 屏幕，并暂时阻止 H 的空闲自动睡眠；切回 air 后恢复。</li>
+      <li>切到 H 时会把 air 外接屏镜像收起，并启动 Synergy（air 触摸板/键盘可控制 H）；切回 air 会停 Synergy 并恢复 5K 扩展布局。</li>
+      <li>切到 air 时会启动 20 分钟限时 caffeinate，避免刚切回就睡；之后按 macOS 的休眠设置。</li>
+      <li>「关闭显示器」会关闭 air 和 H 的显示输出，显示器无信号后自动休眠；点「切到 H」或「切到 air」恢复。</li>
+      <li>如果 H 睡眠/关机导致显示器自动扫描回 air，页面打开或每 2 分钟会自动对账；也可点「修复布局」。</li>
+      <li>切换期间按钮会锁定，完成后会自动刷新一次状态。</li>
     </ul>
   </details>
 </main>
@@ -154,21 +159,23 @@
   "use strict";
 
   var busy = false;
-  var names = { linux: "Linux", mac: "macOS", hdmi1: "HDMI-1", unknown: "Unknown" };
+  var names = { h: "H", air: "air", off: "关闭", hdmi1: "HDMI-1", unknown: "未知" };
   var badge = document.getElementById("badge");
   var meta = document.getElementById("meta");
   var stale = document.getElementById("stale");
   var msg = document.getElementById("msg");
   var updated = document.getElementById("updated");
-  var btnLinux = document.getElementById("btn-linux");
-  var btnMac = document.getElementById("btn-mac");
+  var btnH = document.getElementById("btn-h");
+  var btnAir = document.getElementById("btn-air");
+  var btnOff = document.getElementById("btn-off");
   var btnRefresh = document.getElementById("btn-refresh");
   var btnRepair = document.getElementById("btn-repair");
 
   function setBusy(v) {
     busy = v;
-    btnLinux.disabled = v;
-    btnMac.disabled = v;
+    btnH.disabled = v;
+    btnAir.disabled = v;
+    btnOff.disabled = v;
     btnRefresh.disabled = v;
     btnRepair.disabled = v;
     document.body.classList.toggle("busy", v);
@@ -183,14 +190,14 @@
     var src = names[d.source] ? d.source : "unknown";
     badge.textContent = names[src];
     badge.className = "badge " + src;
-    var synLabel = { on: "on", off: "off", unknown: "—" }[d.synergy] || "—";
+    var synLabel = { on: "开", off: "关", unknown: "—" }[d.synergy] || "—";
     meta.textContent =
-      "Input " + (d.input || "—") +
-      " · Linux " + (d.linux_awake ? "awake" : "asleep") +
+      "输入源 " + (d.input || "—") +
+      " · H " + (d.h_awake ? "已唤醒" : "睡眠中") +
       " · Synergy " + synLabel;
-    stale.textContent = d.message || "Showing the last known state";
+    stale.textContent = d.message || "显示的是上次已知状态";
     stale.hidden = !d.stale;
-    updated.textContent = "Updated " + new Date().toLocaleTimeString();
+    updated.textContent = "更新于 " + new Date().toLocaleTimeString();
   }
 
   function api(action) {
@@ -203,7 +210,7 @@
         try {
           data = JSON.parse(text);
         } catch (e) {
-          throw new Error("Unexpected response (HTTP " + res.status + ")");
+          throw new Error("返回异常（HTTP " + res.status + "）");
         }
         return data;
       });
@@ -216,7 +223,7 @@
       render(d);
       if (!silent) showMsg(d.message || "", d.ok ? "ok" : "err");
     }).catch(function (e) {
-      if (!silent) showMsg("Refresh failed: " + e.message, "err");
+      if (!silent) showMsg("刷新失败：" + e.message, "err");
     });
   }
 
@@ -224,42 +231,45 @@
     if (busy) return;
     setBusy(true);
     showMsg(
-      target === "linux"
-        ? "Waking Linux and switching input (about 10–30 seconds)…"
-        : "Switching input and waking the macOS display…",
+      target === "h"
+        ? "正在唤醒 H 并切换，请稍候（约 10–30 秒）…"
+        : target === "off"
+          ? "正在关闭 air/H 显示输出…"
+          : "正在切换并唤醒 air 显示…",
       "busy"
     );
 
     api(target).then(function (d) {
       render(d);
-      showMsg(d.message || (d.ok ? "Done" : "Switch failed"), d.ok ? "ok" : "err");
+      showMsg(d.message || (d.ok ? "完成" : "切换失败"), d.ok ? "ok" : "err");
       if (d.ok) {
         setTimeout(function () { refresh(true); }, 3000);
       }
     }).catch(function (e) {
-      showMsg("Request failed: " + e.message, "err");
+      showMsg("请求失败：" + e.message, "err");
     }).then(function () {
       setBusy(false);
     });
   }
 
-  btnLinux.addEventListener("click", function () { switchTo("linux"); });
-  btnMac.addEventListener("click", function () { switchTo("mac"); });
+  btnH.addEventListener("click", function () { switchTo("h"); });
+  btnAir.addEventListener("click", function () { switchTo("air"); });
+  btnOff.addEventListener("click", function () { switchTo("off"); });
   btnRefresh.addEventListener("click", function () { refresh(false); });
   btnRepair.addEventListener("click", function () { repairLayout(); });
 
   function repairLayout() {
     if (busy) return;
     setBusy(true);
-    showMsg("Reconciling display state…", "busy");
+    showMsg("正在对账显示状态…", "busy");
     api("reconcile").then(function (d) {
       render(d);
-      showMsg(d.message || (d.ok ? "Layout repaired" : "Repair failed"), d.ok ? "ok" : "err");
+      showMsg(d.message || (d.ok ? "布局已修复" : "修复失败"), d.ok ? "ok" : "err");
       if (d.ok) {
         setTimeout(function () { refresh(true); }, 1500);
       }
     }).catch(function (e) {
-      showMsg("Repair failed: " + e.message, "err");
+      showMsg("修复失败：" + e.message, "err");
     }).then(function () {
       setBusy(false);
     });
