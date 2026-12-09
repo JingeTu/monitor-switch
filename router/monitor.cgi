@@ -12,6 +12,17 @@ HOST_H=tujinge@192.168.8.229
 HOST_A=tujinge@192.168.8.223
 H_IP=192.168.8.229
 STATE=/etc/monitor-state
+QUIET_UNTIL=/etc/monitor-quiet-until
+# Seconds of keep-awake after a switch to air. It only covers the switch;
+# 1 minute, not a full display-sleep interval, or the panel never goes dark.
+CAFFEINATE_GRACE=60
+# Seconds air's panel is woken for during a layout probe (extended/mirror).
+AIR_PROBE_S=4
+# Seconds after "关闭显示器" (off) during which the cron reconcile leaves air
+# alone instead of waking it up to re-check the layout.
+OFF_QUIET_S=1800
+# Also clear H's ~/.no-auto-sleep marker while H is asleep (opt-in).
+H_MARKER_CHECK=0
 AIRDISPLAY=/Users/tujinge/bin/airdisplay
 LOCK=/var/lock/monitor-switch.lock
 TAG=monitor-switch
@@ -121,17 +132,17 @@ a_display_awake() {
 air_state_line() { a_ssh_status "$AIRDISPLAY state"; }
 air_field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
 
-a_caffeinate_ensure() {
-	if a_ssh 'pid=$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate'; then
-		return 0
-	fi
-	a_caffeinate_start
-}
-
 ensure_air_extended() {
 	# Restore and *verify* the extended layout. The old code trusted the
 	# helper's exit status, which could be zero even when unmirror failed.
-	a_caffeinate_ensure
+	#
+	# This is reached from the 2-minute cron reconcile as well as from the
+	# air button. It must NEVER start the bounded keep-awake caffeinate: with
+	# the Mac genuinely asleep the layout test below fails, so the old
+	# a_caffeinate_ensure() re-armed 20 minutes of keep-awake on every cron
+	# tick and the panel never stayed dark. Waking the panel for the probe is
+	# powered by the probe itself (AIR_PROBE_S), independent of the user's
+	# display-sleep settings.
 	a_wake_display
 	i=0
 	while [ $i -lt 3 ]; do
@@ -159,7 +170,6 @@ ensure_air_mirror() {
 	if [ "$mir" = "1" ] || [ -z "$ext" ] || [ "$ext" = "0" ] || [ "$act" != "1" ]; then
 		return 0
 	fi
-	a_caffeinate_ensure
 	a_wake_display
 	sleep 1
 	a_airdisplay mirror
@@ -186,8 +196,14 @@ reconcile_state() {
 	h_awake=0
 	if h_ping && h_ssh_ok; then h_awake=1; fi
 	read_state
+	# Return *before* any air probe: system_profiler / airdisplay below wake
+	# air's panel and would un-blank what "关闭显示器" just closed.
 	if [ "$ST_SOURCE" = "off" ]; then
-		json true off "$ST_INPUT" "$h_awake" 1 "保持关闭状态"
+		if in_quiet_window; then
+			json true off "$ST_INPUT" "$h_awake" 1 "显示器已关闭（进入静默期，不对账 air）"
+		else
+			json true off "$ST_INPUT" "$h_awake" 1 "保持关闭状态"
+		fi
 		return 0
 	fi
 	st=$(air_state_line)
@@ -226,7 +242,15 @@ reconcile_state() {
 				return 0
 			fi
 		fi
+		# The Linux marker keeps H awake while H drives the display; the
+		# input is air here, so clear it. H-asleep probing used to be
+		# silent (so a stray marker could never wake H at night); newer
+		# routers do a silent marker-only probe that still resets the NIC
+		# wake timer, so it is off by default and H stays asleep. Enable
+		# with H_MARKER_CHECK=1 if a stale marker ever keeps H from sleeping.
 		if [ "$h_awake" = "1" ]; then
+			h_ssh "rm -f /home/tujinge/.no-auto-sleep" >/dev/null 2>&1
+		elif [ "$H_MARKER_CHECK" = "1" ] && h_ping; then
 			h_ssh "rm -f /home/tujinge/.no-auto-sleep" >/dev/null 2>&1
 		fi
 		echo "air 0x12" >"$STATE"
@@ -248,21 +272,50 @@ set_h() {
 }
 
 a_caffeinate_start() {
-	# Keep air's display awake for one display-sleep interval after
-	# switching to air. Unbounded caffeinate kept the Mac (and the room)
-	# lit all night; macOS already handles sleep while the user is active,
-	# so 20 minutes covers the switch without pinning the panel forever.
-	a_ssh 'pid=$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/monitor-caffeinate.pid; /usr/bin/nohup /usr/bin/caffeinate -d -u -t 1200 >/dev/null 2>&1 & echo $! > /tmp/monitor-caffeinate.pid' >/dev/null 2>&1
+	# Bounded keep-awake / wake after switching to air: it only has to cover
+	# the switch itself (CAFFEINATE_GRACE), after which macOS's normal
+	# display-sleep timer takes over. The old 20-minute window was a
+	# display-sleep interval, so the panel never went dark; the ceiling is
+	# 1 minute on purpose. This is only ever started by explicit user
+	# switches and on switch-failure rollbacks, never by reconcile.
+	# `-u` is what wakes a sleeping panel; `-d` holds it across the switch.
+	a_ssh "pid=\$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); if [ -n \"\$pid\" ] && kill -0 \"\$pid\" 2>/dev/null && ps -p \"\$pid\" -o comm= 2>/dev/null | grep -q caffeinate; then kill \"\$pid\" 2>/dev/null; fi; rm -f /tmp/monitor-caffeinate.pid; /usr/bin/nohup /usr/bin/caffeinate -d -u -t $CAFFEINATE_GRACE >/dev/null 2>&1 & echo \$! > /tmp/monitor-caffeinate.pid" >/dev/null 2>&1
 }
 
 a_caffeinate_stop() {
+	# Only touch a PID file whose process really is caffeinate: the bounded
+	# one leaves a stale file behind, and a recycled PID must not be killed.
 	a_ssh 'pid=$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/monitor-caffeinate.pid' >/dev/null 2>&1
 }
 
 a_wake_display() {
-	# caffeinate -u is what actually wakes a sleeping panel; the bounded
-	# caffeinate only keeps it awake once it is on.
-	a_ssh "/usr/bin/caffeinate -u -t 2" >/dev/null 2>&1
+	# Wake air's panel for a *probe* (layout read/restore) only. The hold is
+	# sized for the SSH round trip that follows (airdisplay state / m1ddc),
+	# so the panel drops back to sleep by itself instead of being held for
+	# the whole reconcile. Never use the keep-awake caffeinate here.
+	a_ssh "/usr/bin/caffeinate -u -t $AIR_PROBE_S" >/dev/null 2>&1
+}
+
+air_blank() {
+	# "关掉 air 的显示输出" without DDC, USB-C power or Layout adjustments:
+	# stop the bounded keep-awake and blank the panels right away. Safe to
+	# repeat; a later air/H switch wakes them again. Does not touch the
+	# display layout (extended / external main stays as it is).
+	a_caffeinate_stop
+	a_ssh 'pid=$(cat /tmp/monitor-caffeinate.pid 2>/dev/null); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/monitor-caffeinate.pid; /usr/bin/pmset displaysleepnow' >/dev/null 2>&1
+}
+
+in_quiet_window() {
+	# After "关闭显示器" (off) the watchdog must not wake air back up just to
+	# check a layout the user deliberately blanked. Source: actions stop
+	# touching air once the panel is blank; only the timer runs.
+	[ -r "$QUIET_UNTIL" ] || return 1
+	now=$(date +%s)
+	until_zero=$(cat "$QUIET_UNTIL" 2>/dev/null)
+	case "$until_zero" in
+	'' | *[!0-9]*) rm -f "$QUIET_UNTIL"; return 1 ;;
+	esac
+	[ "$now" -lt "$until_zero" ]
 }
 
 a_airdisplay() {
@@ -503,6 +556,9 @@ if [ "$action" = "off" ]; then
 		reset_h_idle_watch
 	fi
 	a_ssh '/usr/bin/pmset displaysleepnow' >/dev/null 2>&1
+	# Keep the 2-minute reconcile from waking air's panel back up while the
+	# user sleeps. Written after the blanking so no writer runs mid-way.
+	expr $(date +%s) + "$OFF_QUIET_S" >"$QUIET_UNTIL" 2>/dev/null
 	read_state
 	[ -n "$ST_INPUT" ] || ST_INPUT=0x12
 	echo "off $ST_INPUT" >"$STATE"

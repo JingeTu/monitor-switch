@@ -46,9 +46,9 @@ Wake-on-LAN, DPMS, macOS display mirroring, and status reporting.
   monitor sees an active signal before the input is changed.
 - **macOS display layout helper** that mirrors the external display before the
   monitor switches away and restores the previous mode/origins afterwards.
-- **Bounded caffeinate** (20 minutes by default) after switching to macOS, so
-  the panel wakes up and stays awake through the switch without pinning the
-  display on all night.
+- **Bounded caffeinate** (60 seconds, `CAFFEINATE_GRACE`) after switching to
+  macOS, so the panel wakes up and stays awake through the switch, then the
+  normal display-sleep timer applies. The cron reconcile never starts it.
 - **Optional Synergy integration**: while the monitor shows Linux, the Mac's
   keyboard and trackpad can control the Linux host.
 - **Optional three-finger gesture routing** (`air/h-workspace-swipe`): when the
@@ -156,7 +156,14 @@ The state file is a **record**, not a command. Whenever the CGI can read the
 monitor input, it makes the layout match that input:
 
 - Linux input -> Mac mirrored, caffeinate stopped, Linux no-sleep marker set.
-- macOS input -> Mac extended, caffeinate present, Linux marker removed.
+- macOS input -> Mac extended, Linux marker removed. **The reconcile never
+  starts the keep-awake caffeinate**: it holds air's panel only for the probe
+  itself (`AIR_PROBE_S`), otherwise a 2-minute cron would keep re-arming the
+  grace period and the panel would never go dark.
+- Within `OFF_QUIET_S` seconds after "关闭显示器" (`off`) the reconcile does not
+  wake air up at all; the quiet window lives in `/etc/monitor-quiet-until`.
+- The marker cleanup while Linux is asleep is off by default (`H_MARKER_CHECK`):
+  SSH to a sleeping host is what wakes its NIC.
 
 A mirrored external display reports `ext_active=0`, and `m1ddc` cannot read the
 input through a mirror. If the Linux host is unreachable **and** the Mac is
@@ -502,10 +509,12 @@ human-readable `message`.
   helper over SSH) and then press the button.
 - **Firmware upgrades may wipe `/www`.** Re-run `router/install.sh` after an
   upgrade.
-- **The 20-minute caffeinate is intentional.** It covers the switch and gives
-  the user time to interact; after that macOS's normal display-sleep timer
-  applies. Change `-t 1200` in `mac_caffeinate_start()` if you want a different
-  grace period.
+- **The caffeinate grace is 1 minute on purpose** (`CAFFEINATE_GRACE` at the
+  top of `monitor.cgi`). It only covers the switch. A 20-minute window used to
+  keep air's panel lit permanently, because the 2-minute cron reconcile found
+  the panel asleep, failed its layout check and restarted the window each
+  time. Never call the keep-awake caffeinate from reconcile: only the air/H
+  buttons and failure rollbacks may start it.
 - **The menu bar app can be restarted** without losing the toggle:
 
   ```sh
@@ -533,8 +542,9 @@ KVM：Linux 主机通过现有的 DisplayPort 线用 DDC/CI 读写显示器的 V
 网页提供“切到 Linux / 切到 macOS”两个按钮和实时状态；macOS 菜单栏还有一个
 开关，显示器切换后会自动把状态项挪到当前可见的菜单栏。切到 Linux 时会先唤醒
 主机并点亮它的显示输出；切到 macOS 时会先切输入，再恢复之前的扩展桌面布局。
-切换到 macOS 后只会启动 20 分钟限时的 `caffeinate`，不会像无限期的 caffeinate
-那样让屏幕整夜亮着。
+切换到 macOS 后只会启动 60 秒限时的 `caffeinate`（`CAFFEINATE_GRACE`），
+覆盖切换本身即可；之后按 macOS 自己的息屏/休眠设置。每 2 分钟一次的对账**不会**
+启动 caffeinate，也不会在「关闭显示器」后的 30 分钟内把 air 唤醒。
 
 所有站点相关的值（SSH 地址、密钥路径、DDC 输入值、显示输出名、WoL 命令等）
 都集中在 `router/monitor.cgi` 顶部的配置块里。默认没有登录认证，请只在可信

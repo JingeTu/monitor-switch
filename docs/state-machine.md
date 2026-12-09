@@ -29,7 +29,8 @@ changed blindly.
 
 2. **`I = M`**
    - Mac layout should be `MX` (extended, external main).
-   - A bounded `caffeinate` is present after the switch.
+   - A bounded `caffeinate` (1 minute) is present right after an explicit
+     switch only; the reconcile leaves air's panel to macOS's own timer.
    - The Linux marker is removed.
    - Synergy is off.
 
