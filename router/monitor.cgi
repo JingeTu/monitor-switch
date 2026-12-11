@@ -132,30 +132,35 @@ a_display_awake() {
 air_state_line() { a_ssh_status "$AIRDISPLAY state"; }
 air_field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
 
+air_layout_ok() {
+	# $1 is an `airdisplay state` line. Extended means the external display is
+	# present, unmirrored and *main*. `ext_active=1` is deliberately not
+	# required: when GDM puts the panel to sleep the external gets
+	# ext_asleep=1 / ext_active=0 while still being main, and treating that as
+	# broken kept re-waking a perfectly good layout.
+	ext=$(air_field "$1" external)
+	mir=$(air_field "$1" mirrored)
+	ext_main=$(air_field "$1" ext_main)
+	[ -n "$ext" ] && [ "$ext" != "0" ] && [ "$mir" = "0" ] && [ "$ext_main" = "1" ]
+}
+
 ensure_air_extended() {
-	# Restore and *verify* the extended layout. The old code trusted the
-	# helper's exit status, which could be zero even when unmirror failed.
-	#
-	# This is reached from the 2-minute cron reconcile as well as from the
-	# air button. It must NEVER start the bounded keep-awake caffeinate: with
-	# the Mac genuinely asleep the layout test below fails, so the old
-	# a_caffeinate_ensure() re-armed 20 minutes of keep-awake on every cron
-	# tick and the panel never stayed dark. Waking the panel for the probe is
-	# powered by the probe itself (AIR_PROBE_S), independent of the user's
-	# display-sleep settings.
+	# Called from every reconcile, including the 2-minute cron, so it must not
+	# touch air unless the layout is actually wrong, and it must never start
+	# the keep-awake caffeinate. The check is a single SSH round trip (~0.5 s).
+	st=$(air_state_line)
+	if air_layout_ok "$st"; then
+		return 0
+	fi
+	# Sleeping panel looks the same as a broken layout; lift it briefly so the
+	# restore can land, then let it fall asleep again by itself.
 	a_wake_display
 	i=0
 	while [ $i -lt 3 ]; do
 		a_airdisplay restore
 		st=$(air_state_line)
-		ext=$(air_field "$st" external)
-		mir=$(air_field "$st" mirrored)
-		act=$(air_field "$st" ext_active)
-		if [ -n "$ext" ] && [ "$ext" != "0" ] && [ "$mir" = "0" ] && [ "$act" = "1" ]; then
-			return 0
-		fi
+		air_layout_ok "$st" && return 0
 		sleep 2
-		a_wake_display
 		i=$((i + 1))
 	done
 	return 1
@@ -196,6 +201,7 @@ reconcile_state() {
 	h_awake=0
 	if h_ping && h_ssh_ok; then h_awake=1; fi
 	read_state
+	CUR_SOURCE=$ST_SOURCE
 	# Return *before* any air probe: system_profiler / airdisplay below wake
 	# air's panel and would un-blank what "关闭显示器" just closed.
 	if [ "$ST_SOURCE" = "off" ]; then
@@ -204,6 +210,28 @@ reconcile_state() {
 		else
 			json true off "$ST_INPUT" "$h_awake" 1 "保持关闭状态"
 		fi
+		return 0
+	fi
+	# While H drives the monitor (or is asleep, so the last state says H) the
+	# only job is to keep the input on H and the marker set: that is all
+	# h_ssh work. Deciding this from the *state file* first means a healthy
+	# desk never makes air do anything, not even the probe wake in the three
+	# a_ssh_status reads below. An input that has auto-scanned back is still
+	# caught: reconcile_state() from the page or monitor-reconcile reads the
+	# input itself, and with H unreachable this branch simply keeps the state.
+	if [ "$ST_SOURCE" = "h" ]; then
+		if [ "$h_awake" = "1" ]; then
+			h_ssh "touch /home/tujinge/.no-auto-sleep" >/dev/null 2>&1
+		fi
+		# H still answers: refresh the record so a later switch does not
+		# start from an outdated input.
+		if [ "$h_awake" = "1" ]; then
+			cur=$(get_h)
+			case "$cur" in 0x0f | 0x11 | 0x12) ST_INPUT=$cur ;; esac
+		fi
+		echo "h $ST_INPUT" >"$STATE"
+		CUR_SOURCE=h
+		json true h "$ST_INPUT" "$h_awake" 0 "状态已对账：H（不打扰 air）"
 		return 0
 	fi
 	st=$(air_state_line)
@@ -293,6 +321,13 @@ a_wake_display() {
 	# sized for the SSH round trip that follows (airdisplay state / m1ddc),
 	# so the panel drops back to sleep by itself instead of being held for
 	# the whole reconcile. Never use the keep-awake caffeinate here.
+	#
+	# Hard gate: while "H is the source" (incl. H asleep) or inside the off
+	# quiet window nothing may light air's panel. Switch actions that really
+	# need it call it after the input has changed to air, which passes.
+	case "$CUR_SOURCE" in
+	h | off) return 0 ;;
+	esac
 	a_ssh "/usr/bin/caffeinate -u -t $AIR_PROBE_S" >/dev/null 2>&1
 }
 
@@ -454,6 +489,7 @@ read_state() {
 }
 
 # ---- parse action (whitelist only; never pass user data to a shell) ----
+CUR_SOURCE=""
 qs=${QUERY_STRING:-}
 action=${qs#action=}
 action=${action%%&*}
@@ -468,6 +504,8 @@ if [ "$action" = status ]; then
 	cur=""
 	dpms=""
 	stale=0
+	read_state
+	CUR_SOURCE=$ST_SOURCE
 	if h_ping && h_ssh_ok; then
 		h_awake=1
 		live=$(get_h_live)
@@ -484,18 +522,28 @@ if [ "$action" = status ]; then
 			cur=""
 		fi
 	fi
-	if [ -z "$cur" ]; then
-		if a_display_awake; then
-			av=$(get_a)
-			air_cur=$(a_to_hex "$av")
-			if [ -n "$air_cur" ]; then
-				cur=$air_cur
+	# H already answered (input and/or "DPMS Off"), or H is asleep and the
+	# state says air: nothing left to learn from air. Probing it anyway is
+	# what used to lift a sleeping panel every time the page was opened, and
+	# the page refreshes itself (and pulls power assertions).
+	if [ -z "$cur" ] && [ -z "$dpms" ] && [ "$h_awake" = "0" ]; then
+		case "$ST_SOURCE" in
+		h | off) ;;
+		*)
+			if a_display_awake; then
+				av=$(get_a)
+				air_cur=$(a_to_hex "$av")
+				if [ -n "$air_cur" ]; then
+					cur=$air_cur
+				fi
 			fi
-		fi
+			;;
+		esac
 	fi
-	if [ -z "$cur" ] && [ "$h_awake" = "0" ]; then
+	if [ -z "$cur" ] && [ "$h_awake" = "0" ] && [ -z "$dpms" ]; then
 		# A mirrored external display cannot answer m1ddc, but with H
-		# unreachable the monitor has auto-scanned to air.
+		# unreachable the monitor has auto-scanned to air. Same gate as
+		# above: never probe air when H's own answer was conclusive.
 		st=$(air_state_line)
 		if [ "$(air_field "$st" mirrored)" = "1" ]; then
 			cur=0x12
